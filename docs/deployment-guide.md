@@ -13,7 +13,7 @@ The production layout uses the app checkout at `/var/www/wacrm`, self-hosted Sup
 
 Use an approved maintenance window. Retain the previous build, Git revision and the protected environment configuration outside the release checkout. Confirm that PM2 points at the intended checkout or release directory.
 
-Set these variables in the trusted deployment shell alongside the application variables documented in [.env.local.example](../.env.local.example).
+Set these variables in the trusted deployment shell alongside the application variables documented in [.env.example](../.env.example).
 
 | Variable | Value |
 | --- | --- |

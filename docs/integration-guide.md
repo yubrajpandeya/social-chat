@@ -1,6 +1,6 @@
 # Provider setup
 
-Apply migrations 070 through 074 before using the channel directory, reports and archive importer. Keep the Supabase service role, encryption key and provider credentials in the server environment. See [.env.local.example](../.env.local.example).
+Apply migrations 070 through 074 before using the channel directory, reports and archive importer. Keep the Supabase service role, encryption key and provider credentials in the server environment. See [.env.example](../.env.example).
 
 ## WhatsApp
 
