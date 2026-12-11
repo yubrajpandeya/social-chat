@@ -46,6 +46,10 @@ function cappedPostgrest(tables: Record<string, Row[]>) {
           filters.push((row) => row[col] !== value);
           return builder;
         },
+        is(col: string, value: null) {
+          filters.push((row) => (row[col] ?? null) === value);
+          return builder;
+        },
         like(col: string, pattern: string) {
           const prefix = pattern.replace(/%$/, '');
           filters.push((row) => String(row[col] ?? '').startsWith(prefix));
@@ -407,7 +411,7 @@ describe('resolveAudienceContacts', () => {
     const db = {
       from: () => {
         const b: Record<string, unknown> = {};
-        for (const m of ['select', 'in', 'order', 'range', 'eq']) b[m] = () => b;
+        for (const m of ['select', 'in', 'is', 'order', 'range', 'eq']) b[m] = () => b;
         b.then = (resolve: (r: unknown) => unknown) =>
           Promise.resolve(resolve({ data: null, error: { message: 'denied' } }));
         return b;

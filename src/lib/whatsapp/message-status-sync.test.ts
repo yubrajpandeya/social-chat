@@ -10,7 +10,7 @@ type Row = Record<string, unknown>
 
 function fakeDb(tables: Record<string, Row[]>) {
   const columnOf = (column: string) =>
-    column === 'conversations.account_id' ? 'account_id' : column
+    column.replace(/^conversations\./, '')
 
   function query(table: string) {
     const filters: ((row: Row) => boolean)[] = []
@@ -38,6 +38,10 @@ function fakeDb(tables: Record<string, Row[]>) {
       },
       eq(column: string, value: unknown) {
         filters.push((row) => row[columnOf(column)] === value)
+        return builder
+      },
+      is(column: string, value: null) {
+        filters.push((row) => (row[columnOf(column)] ?? null) === value)
         return builder
       },
       neq(column: string, value: unknown) {
@@ -132,6 +136,14 @@ describe('applyMessageStatus', () => {
     await applyMessageStatus(fakeDb(tables), 'acc-1', status({ status: 'read' }))
     expect(tables.messages[0].status).toBe('read')
     expect(tables.messages[1].status).toBe('sent')
+  })
+
+  it('isolates the same wamid across two numbers in one account', async () => {
+    const tables = {
+      messages: [message({ channel_id: 'number-1' }), message({ id: 'm2', conversation_id: 'c2', channel_id: 'number-2' })],
+    }
+    await applyMessageStatus(fakeDb(tables), 'acc-1', status({ channelId: 'number-2', status: 'read' }))
+    expect(tables.messages.map((row) => row.status)).toEqual(['sent', 'read'])
   })
 
   it('parks a status whose message row does not exist yet', async () => {

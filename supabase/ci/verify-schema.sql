@@ -112,9 +112,7 @@ BEGIN
       'public._bcast_bump(uuid,text,integer)',
       'public.recompute_broadcast_counts(uuid)',
       'public.claim_ai_reply_slot(uuid,integer)',
-      'public.record_webhook_failure(uuid,integer)',
-      'public.merge_duplicate_contacts()',
-      'public.merge_duplicate_conversations()'
+      'public.record_webhook_failure(uuid,integer)'
     ]::regprocedure[]) AS f(fn)
     WHERE has_function_privilege('anon', f.fn, 'EXECUTE')
        OR has_function_privilege('authenticated', f.fn, 'EXECUTE')
@@ -122,6 +120,10 @@ BEGIN
   ) THEN
     RAISE EXCEPTION
       'an internal SECURITY DEFINER function is still executable by anon/authenticated — migration 044 did not apply';
+  END IF;
+  IF has_function_privilege('service_role', 'public.merge_duplicate_contacts()', 'EXECUTE')
+    OR has_function_privilege('service_role', 'public.merge_duplicate_conversations()', 'EXECUTE') THEN
+    RAISE EXCEPTION 'Legacy deduplication functions can still merge channel-scoped records';
   END IF;
 
   -- 045 widens the automation_pending_executions status CHECK. It is a

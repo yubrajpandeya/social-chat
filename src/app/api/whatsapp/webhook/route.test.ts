@@ -71,6 +71,8 @@ vi.mock('@supabase/supabase-js', () => ({
                     {
                       id: 'cfg-1',
                       account_id: 'acc-1',
+                      channel_id: 'channel-1',
+                      is_primary: true,
                       user_id: 'user-1',
                       access_token: 'enc',
                       registered_at: h.state.configRegisteredAt,
@@ -126,28 +128,34 @@ vi.mock('@supabase/supabase-js', () => ({
           }
         case 'broadcast_recipients':
           return {
-            select: () => ({
+            select: (columns: string) => ({
               eq: () => ({
-                eq: () => ({
-                  order: () => ({
+                eq: () => {
+                  if (!columns.includes('sent_at')) {
+                    const row = h.state.broadcastRecipient
+                    return Promise.resolve({ data: row ? [{ id: row.id }] : [], error: null })
+                  }
+                  return { order: () => ({
                     limit: () =>
                       Promise.resolve({ data: [], error: null }),
-                  }),
-                }),
+                  }) }
+                },
               }),
             }),
             update: (patch: Record<string, unknown>) => ({
               eq: () => ({
                 in: (_column: string, allowed: string[]) => ({
-                  select: () => {
-                    const row = h.state.broadcastRecipient
-                    const matches = !!row && allowed.includes(row.status)
-                    if (matches) h.state.recipientUpdates.push(patch)
-                    return Promise.resolve({
-                      data: matches ? [{ id: row!.id }] : [],
-                      error: null,
-                    })
-                  },
+                  in: () => ({
+                    select: () => {
+                      const row = h.state.broadcastRecipient
+                      const matches = !!row && allowed.includes(row.status)
+                      if (matches) h.state.recipientUpdates.push(patch)
+                      return Promise.resolve({
+                        data: matches ? [{ id: row!.id }] : [],
+                        error: null,
+                      })
+                    },
+                  }),
                 }),
               }),
             }),
@@ -161,11 +169,12 @@ vi.mock('@supabase/supabase-js', () => ({
             select: () => ({
               eq: () => ({
                 eq: () => ({
-                  maybeSingle: () =>
-                    Promise.resolve({
-                      data: h.state.contactByWaUserId,
-                      error: null,
-                    }),
+                  is: () => ({
+                    maybeSingle: async () => ({ data: h.state.contactByWaUserId, error: null }),
+                  }),
+                  eq: () => ({
+                    maybeSingle: async () => ({ data: h.state.contactByWaUserId, error: null }),
+                  }),
                 }),
               }),
             }),
@@ -940,6 +949,7 @@ describe('inbound webhook: business-scoped user IDs (#519)', () => {
       expect.anything(),
       'acc-1',
       '15551230000',
+      null,
     )
     expect(h.state.contactInserts).toHaveLength(0)
     expect(h.state.contactUpdates).toHaveLength(0)
@@ -1096,6 +1106,7 @@ describe('status webhook: failed statuses keep Meta\'s reason (#535)', () => {
         details: FAILED_STATUS.errors[0].error_data.details,
       },
       statusAt: new Date(1700000100 * 1000).toISOString(),
+      channelId: 'channel-1',
     })
   })
 
@@ -1266,7 +1277,7 @@ describe('status webhook: scoped to the receiving number', () => {
     await runStatusWebhook(DELIVERED)
 
     expect(h.state.whatsappConfigLookups).toEqual([
-      { columns: 'account_id', value: 'pn-1' },
+      { columns: 'account_id, waba_id, channel_id, is_primary', value: 'pn-1' },
     ])
     expect(h.applyMessageStatus).toHaveBeenCalledWith(
       expect.anything(),

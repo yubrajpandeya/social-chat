@@ -2,7 +2,7 @@ import { NextResponse, after } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { decrypt, encrypt, isLegacyFormat } from '@/lib/whatsapp/encryption'
 import { markRegisteredFromInbound } from '@/lib/whatsapp/registration-from-inbound'
-import { getMediaUrl, downloadMedia } from '@/lib/whatsapp/meta-api'
+import { getMediaUrl } from '@/lib/whatsapp/meta-api'
 import { mirrorInboundMedia } from '@/lib/whatsapp/mirror-inbound-media'
 import { normalizePhone } from '@/lib/whatsapp/phone-utils'
 import {
@@ -293,13 +293,14 @@ export async function POST(request: Request) {
   return NextResponse.json({ status: 'received' }, { status: 200 })
 }
 
-async function resolveAccountForPhoneNumber(
-  phoneNumberId: string | undefined
-): Promise<string | null> {
+async function resolveStatusChannel(
+  phoneNumberId: string | undefined,
+  wabaId: string | undefined,
+): Promise<{ accountId: string; channelId: string; isPrimary: boolean } | null> {
   if (!phoneNumberId) return null
   const { data, error } = await supabaseAdmin()
     .from('whatsapp_config')
-    .select('account_id')
+    .select('account_id, waba_id, channel_id, is_primary')
     .eq('phone_number_id', phoneNumberId)
 
   if (error) {
@@ -312,7 +313,9 @@ async function resolveAccountForPhoneNumber(
     )
     return null
   }
-  return data[0].account_id
+  const row = data[0]
+  if (row.waba_id && row.waba_id !== wabaId) return null
+  return { accountId: row.account_id, channelId: row.channel_id, isPrimary: row.is_primary }
 }
 
 function metaTimestampToIso(timestamp: string): string | null {
@@ -349,16 +352,17 @@ async function processWebhook(body: { entry?: WhatsAppWebhookEntry[] }) {
 
       // Handle status updates
       if (value.statuses) {
-        const statusAccountId = await resolveAccountForPhoneNumber(
-          value.metadata?.phone_number_id
+        const statusChannel = await resolveStatusChannel(
+          value.metadata?.phone_number_id,
+          entry.id,
         )
-        for (const status of value.statuses) {
-          await handleStatusUpdate(status, statusAccountId)
+        if (statusChannel) for (const status of value.statuses) {
+          await handleStatusUpdate(status, statusChannel)
         }
       }
 
       // Handle incoming messages
-      if (!value.messages || !value.contacts) continue
+      if (!value.messages || !value.metadata?.phone_number_id) continue
 
       const phoneNumberId = value.metadata.phone_number_id
 
@@ -398,6 +402,7 @@ async function processWebhook(body: { entry?: WhatsAppWebhookEntry[] }) {
       }
 
       const config = configRows[0]
+      if (config.enabled === false || (config.waba_id && config.waba_id !== entry.id)) continue
 
       if (!config.registered_at) {
         await markRegisteredFromInbound(supabaseAdmin(), config.id)
@@ -405,9 +410,12 @@ async function processWebhook(body: { entry?: WhatsAppWebhookEntry[] }) {
 
       const decryptedAccessToken = decrypt(config.access_token)
 
-      for (let i = 0; i < value.messages.length; i++) {
-        const message = value.messages[i]
-        const contact = value.contacts[i] || value.contacts[0]
+      for (const message of value.messages) {
+        const contact = value.contacts?.find((candidate) =>
+          (message.from && candidate.wa_id === message.from) ||
+          (message.from_user_id && candidate.user_id === message.from_user_id)
+        ) ?? (!message.from && !message.from_user_id && value.contacts?.length === 1
+          ? value.contacts[0] : undefined)
 
         await processMessage(
           message,
@@ -423,7 +431,8 @@ async function processWebhook(body: { entry?: WhatsAppWebhookEntry[] }) {
           // Default ON: the column is NOT NULL DEFAULT TRUE, but a row
           // read before migration 039 lands would have it undefined,
           // and losing attachments is the failure mode worth avoiding.
-          config.mirror_inbound_media !== false
+          config.mirror_inbound_media !== false,
+          config.is_primary === false ? config.channel_id : null,
         )
       }
     }
@@ -438,7 +447,7 @@ async function handleStatusUpdate(
     recipient_id: string
     errors?: MetaError[]
   },
-  accountId: string | null
+  channel: { accountId: string; channelId: string; isPrimary: boolean },
 ) {
   // Meta's reason for a failed send (#535). Only read on `failed`; a
   // later non-failed status for the same wamid leaves the error
@@ -459,14 +468,15 @@ async function handleStatusUpdate(
     )
   }
 
-  const advancedMessages = accountId
-    ? await applyMessageStatus(supabaseAdmin(), accountId, {
-        wamid: status.id,
-        status: status.status,
-        failure,
-        statusAt: metaTimestampToIso(status.timestamp),
-      })
-    : []
+  const { accountId, channelId, isPrimary } = channel
+  const statusAt = metaTimestampToIso(status.timestamp)
+  const advancedMessages = await applyMessageStatus(supabaseAdmin(), accountId, {
+    wamid: status.id,
+    status: status.status,
+    failure,
+    statusAt,
+    channelId,
+  })
 
   // Webhook fan-out for this status change happens at the END of this
   // handler (after the broadcast mirror below), so a slow subscriber
@@ -476,16 +486,18 @@ async function handleStatusUpdate(
   //    (added in migration 003). The aggregate trigger on
   //    broadcast_recipients re-derives the parent broadcast's
   //    sent/delivered/read/failed counts automatically.
-  await applyBroadcastRecipientStatus(supabaseAdmin(), {
-    whatsappMessageId: status.id,
-    status: status.status,
-    occurredAt: new Date(parseInt(status.timestamp) * 1000).toISOString(),
-    failure,
-  })
+  if (isPrimary && statusAt) {
+    await applyBroadcastRecipientStatus(supabaseAdmin(), {
+      whatsappMessageId: status.id,
+      status: status.status,
+      occurredAt: statusAt,
+      failure,
+      accountId,
+    })
+  }
 
   // 3) Webhook fan-out for messages we store (inbox / API sends).
   //    Runs last so a slow subscriber can't delay the mirrors above.
-  if (!accountId) return
   for (const advanced of advancedMessages) {
     await dispatchWebhookEvent(
       supabaseAdmin(),
@@ -610,7 +622,8 @@ async function processMessage(
   accessToken: string,
   // Per-account opt-out for the inbound-media mirror (migration 039).
   // See parseMessageContent for what it turns off.
-  mirrorMedia: boolean
+  mirrorMedia: boolean,
+  contactChannelId: string | null,
 ) {
   // Phone number OR business-scoped user ID — Meta sends only the
   // latter for a sender who has adopted a WhatsApp username (#519).
@@ -630,7 +643,8 @@ async function processMessage(
   const contactOutcome = await findOrCreateContact(
     accountId,
     configOwnerUserId,
-    identity
+    identity,
+    contactChannelId,
   )
   if (!contactOutcome) return
   const contactRecord = contactOutcome.contact
@@ -684,7 +698,8 @@ async function processMessage(
   } = await parseMessageContent(
     message,
     accessToken,
-    mirrorMedia ? { accountId } : null
+    mirrorMedia ? { accountId } : null,
+    contactChannelId,
   )
 
   // Resolve swipe-reply context if present. A missing parent is fine —
@@ -981,7 +996,8 @@ async function parseMessageContent(
   accessToken: string,
   // Tenancy + opt-out for the media mirror. Null disables mirroring
   // entirely, which is what the account-level toggle does.
-  mirror: { accountId: string } | null
+  mirror: { accountId: string } | null,
+  channelId: string | null,
 ): Promise<{
   contentText: string | null
   mediaUrl: string | null
@@ -1044,7 +1060,8 @@ async function parseMessageContent(
         if (mirrored) return mirrored
       }
 
-      return `/api/whatsapp/media/${mediaId}`
+      const query = channelId ? `?channel_id=${encodeURIComponent(channelId)}` : ''
+      return `/api/whatsapp/media/${mediaId}${query}`
     } catch (error) {
       console.error(
         `Failed to verify media ${mediaId} with Meta:`,
@@ -1241,14 +1258,17 @@ interface ContactOutcome {
  */
 async function findContactByWaUserId(
   accountId: string,
-  waUserId: string
+  waUserId: string,
+  channelId: string | null,
 ): Promise<ContactRow | null> {
-  const { data, error } = await supabaseAdmin()
+  const query = supabaseAdmin()
     .from('contacts')
     .select('*')
     .eq('account_id', accountId)
     .eq('wa_user_id', waUserId)
-    .maybeSingle()
+  const { data, error } = await (channelId
+    ? query.eq('channel_id', channelId)
+    : query.is('channel_id', null)).maybeSingle()
 
   if (error) {
     console.error('[webhook] BSUID contact lookup failed:', error.message)
@@ -1309,13 +1329,14 @@ function contactIdentityPatch(
 async function findOrCreateContact(
   accountId: string,
   configOwnerUserId: string,
-  identity: WaIdentity
+  identity: WaIdentity,
+  channelId: string | null,
 ): Promise<ContactOutcome | null> {
   // BSUID first when we have one. It's stable per (user, business
   // portfolio) and, unlike the phone number, Meta will keep sending it
   // — so it's the key that survives a customer adopting a username.
   let existingContact: ContactRow | null = identity.waUserId
-    ? await findContactByWaUserId(accountId, identity.waUserId)
+    ? await findContactByWaUserId(accountId, identity.waUserId, channelId)
     : null
 
   // Fall back to the phone. The same helper backs the manual contact form
@@ -1326,6 +1347,7 @@ async function findOrCreateContact(
       supabaseAdmin(),
       accountId,
       identity.phone,
+      channelId,
     )
   }
 
@@ -1368,6 +1390,7 @@ async function findOrCreateContact(
     .insert({
       account_id: accountId,
       user_id: configOwnerUserId,
+      channel_id: channelId,
       phone: identity.phone,
       name: identityDisplayName(identity),
       wa_user_id: identity.waUserId,
@@ -1384,14 +1407,15 @@ async function findOrCreateContact(
     // Re-resolve the existing row instead of dropping the message.
     if (isUniqueViolation(createError)) {
       const raced = identity.waUserId
-        ? await findContactByWaUserId(accountId, identity.waUserId)
+        ? await findContactByWaUserId(accountId, identity.waUserId, channelId)
         : null
       if (raced) return { contact: raced, wasCreated: false }
       if (identity.phone) {
         const racedByPhone = await findExistingContact(
           supabaseAdmin(),
           accountId,
-          identity.phone
+          identity.phone,
+          channelId,
         )
         if (racedByPhone) return { contact: racedByPhone, wasCreated: false }
       }

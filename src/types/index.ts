@@ -175,6 +175,14 @@ export interface Conversation {
   id: string;
   user_id: string;
   contact_id: string;
+  channel_id?: string | null;
+  channel?: {
+    id: string;
+    name: string;
+    kind: string;
+    is_primary: boolean;
+    connected: boolean;
+  } | null;
   status: ConversationStatus;
   assigned_agent_id?: string;
   last_message_text?: string;
@@ -302,8 +310,7 @@ export interface WhatsAppConfig {
   user_id: string;
   phone_number_id: string;
   waba_id?: string;
-  access_token: string;
-  verify_token?: string;
+  has_verify_token: boolean;
   status: 'connected' | 'disconnected';
   connected_at?: string;
   /**

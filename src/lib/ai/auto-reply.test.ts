@@ -57,13 +57,12 @@ vi.mock('./admin-client', () => ({
         return chain
       }
       // conversations
+      const select = {
+        eq: () => select,
+        maybeSingle: async () => ({ data: h.state.conv, error: null }),
+      }
       return {
-        select: () => ({
-          eq: () => ({
-            maybeSingle: () =>
-              Promise.resolve({ data: h.state.conv, error: null }),
-          }),
-        }),
+        select: () => select,
         update: (payload: Record<string, unknown>) => {
           h.state.updatePayload = { ...h.state.updatePayload, ...payload }
           const record = { payload, isNull: [] as string[] }
@@ -254,6 +253,7 @@ describe('dispatchInboundToAiReply — typing indicator (#527)', () => {
     expect(h.loadAccountMetaCredentials).toHaveBeenCalledWith(
       expect.anything(),
       'acct-1',
+      undefined,
     )
     expect(h.sendTypingIndicator).toHaveBeenCalledTimes(1)
     expect(h.sendTypingIndicator).toHaveBeenCalledWith({

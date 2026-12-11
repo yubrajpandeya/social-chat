@@ -51,7 +51,8 @@ export function fetchTaggedContactIds(
       (slice, from, to) =>
         db
           .from('contact_tags')
-          .select('contact_id')
+          .select('contact_id, contacts!inner(channel_id)')
+          .is('contacts.channel_id', null)
           .in('tag_id', slice)
           .order('id')
           .range(from, to),
@@ -69,7 +70,8 @@ export function fetchCustomFieldContactIds(
     const rows = await fetchAllPages<{ contact_id: string }>((from, to) => {
       let query = db
         .from('contact_custom_values')
-        .select('contact_id')
+        .select('contact_id, contacts!inner(channel_id)')
+        .is('contacts.channel_id', null)
         .eq('custom_field_id', fieldId);
       if (operator === 'is') query = query.eq('value', value);
       else if (operator === 'is_not') query = query.neq('value', value);
@@ -86,7 +88,7 @@ export function fetchContactsByIds(
 ): Promise<Contact[]> {
   return withContext('contacts', () =>
     fetchAllInChunks<Contact, string>(ids, (slice, from, to) =>
-      db.from('contacts').select('*').in('id', slice).order('id').range(from, to),
+      db.from('contacts').select('*').is('channel_id', null).in('id', slice).order('id').range(from, to),
     ),
   );
 }
@@ -97,7 +99,7 @@ export function fetchAllContacts(
 ): Promise<Contact[]> {
   return withContext('contacts', () =>
     fetchAllPages<Contact>((from, to) => {
-      const query = db.from('contacts').select('*');
+      const query = db.from('contacts').select('*').is('channel_id', null);
       const filtered = phonePattern
         ? query.like('phone_normalized', phonePattern)
         : query;
@@ -115,6 +117,7 @@ export function fetchCountryContactIds(
       db
         .from('contacts')
         .select('id')
+        .is('channel_id', null)
         .like('phone_normalized', phonePattern)
         .order('id')
         .range(from, to),
@@ -223,7 +226,8 @@ export async function countAudience(
   if (audience.type === 'all') {
     const { count, error } = await db
       .from('contacts')
-      .select('id', { count: 'exact', head: true });
+      .select('id', { count: 'exact', head: true })
+      .is('channel_id', null);
     if (error) throw new Error(`Failed to count contacts: ${error.message}`);
     const total = count ?? 0;
     const excluded = await fetchExcludedIds(db, audience);

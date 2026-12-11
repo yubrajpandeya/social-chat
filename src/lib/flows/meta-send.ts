@@ -9,6 +9,7 @@ import {
   type MetaSendResult,
 } from '@/lib/whatsapp/meta-api'
 import type { InteractiveMessagePayload } from '@/lib/whatsapp/interactive'
+import { whatsappConfigForChannel } from '@/lib/whatsapp/channel-config'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import {
   persistBotMessage,
@@ -32,13 +33,11 @@ const t = getT('LibErrors')
 export async function loadAccountMetaCredentials(
   db: ReturnType<typeof supabaseAdmin>,
   accountId: string,
+  channelId?: string | null,
 ): Promise<{ phoneNumberId: string; accessToken: string }> {
-  const { data: config, error: configErr } = await db
-    .from('whatsapp_config')
-    .select('phone_number_id, access_token')
-    .eq('account_id', accountId)
-    .single()
-  if (configErr || !config) {
+  const { data: config, error: configErr } = await whatsappConfigForChannel(
+    db, accountId, channelId).single()
+  if (configErr || !config || config.enabled === false) {
     throw new Error(t('send.notConfigured'))
   }
   return {
@@ -69,7 +68,7 @@ async function engineSendBase(
 
   const recipient = await resolveEngineRecipient(db, args)
 
-  const creds = await loadAccountMetaCredentials(db, args.accountId)
+  const creds = await loadAccountMetaCredentials(db, args.accountId, recipient.channelId)
 
   const waMessageId = await sendWithPhoneVariants(
     db,

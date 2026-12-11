@@ -34,6 +34,7 @@ import { format } from "date-fns";
 import { useLocale, useTranslations } from "next-intl";
 import { getDateLocale } from "@/i18n/date-locale";
 import { contactHandle } from "@/lib/whatsapp/wa-identity";
+import { WhmcsCustomerPanel } from "./whmcs-customer";
 import { addContactTag, deleteContactTag } from "@/lib/contacts/tag-api";
 
 interface ContactSidebarProps {
@@ -224,6 +225,7 @@ export function ContactSidebar({ contact }: ContactSidebarProps) {
           </div>
 
           {/* Divider */}
+          {canManageContactTags && contact.email && <WhmcsCustomerPanel key={contact.id} contactId={contact.id} />}
           <div className="my-4 border-t border-border" />
 
           {/* Tags */}

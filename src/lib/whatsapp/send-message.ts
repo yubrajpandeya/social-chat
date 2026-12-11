@@ -34,6 +34,7 @@ import {
   interactivePayloadPreviewText,
   type InteractiveMessagePayload,
 } from '@/lib/whatsapp/interactive';
+import { whatsappConfigForChannel } from '@/lib/whatsapp/channel-config';
 import { decrypt, encrypt, isLegacyFormat } from '@/lib/whatsapp/encryption';
 import { supabaseAdmin } from '@/lib/flows/admin-client';
 import {
@@ -259,18 +260,19 @@ export async function sendMessageToConversation(
   const sanitizedPhone = hasValidPhone ? sendTarget : '';
 
   // WhatsApp config, account-scoped.
-  const { data: config, error: configError } = await db
-    .from('whatsapp_config')
-    .select('*')
-    .eq('account_id', accountId)
-    .single();
+  const { data: config, error: configError } = await whatsappConfigForChannel(
+    supabaseAdmin(), accountId, conversation.channel_id).single();
 
-  if (configError || !config) {
+  if (configError || !config || config.enabled === false) {
     throw new SendMessageError(
       'whatsapp_not_configured',
       'WhatsApp not configured. Please set up your WhatsApp integration first.',
       400
     );
+  }
+
+  if (messageType === 'template' && config.is_primary === false) {
+    throw new SendMessageError('unsupported_channel_action', 'Templates are managed on the primary WhatsApp channel.', 400);
   }
 
   const accessToken = decrypt(config.access_token);
@@ -510,7 +512,7 @@ export async function sendMessageToConversation(
     );
   }
 
-  await applyPendingMessageStatuses(supabaseAdmin(), accountId, waMessageId);
+  await applyPendingMessageStatuses(supabaseAdmin(), accountId, waMessageId, config.channel_id);
 
   const lastMessageText =
     messageType === 'interactive'

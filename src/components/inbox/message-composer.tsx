@@ -112,6 +112,8 @@ interface MediaDraft {
 interface MessageComposerProps {
   conversationId: string;
   sessionExpired: boolean;
+  textOnly?: boolean;
+  templatesAvailable?: boolean;
   onSend: (text: string, replyToId?: string) => void;
   onSendMedia: (payload: SendMediaPayload) => void;
   onSendInteractive: (payload: InteractiveMessagePayload, replyToId?: string) => void;
@@ -134,6 +136,8 @@ const OPUS_ENCODER_PATH = "/opus/encoderWorker.min.js";
 export function MessageComposer({
   conversationId,
   sessionExpired,
+  textOnly = false,
+  templatesAvailable = true,
   onSend,
   onSendMedia,
   onSendInteractive,
@@ -566,9 +570,9 @@ export function MessageComposer({
       {sessionExpired && (
         <div className="mb-2 flex items-center justify-between rounded-lg bg-amber-500/10 px-3 py-2">
           <p className="text-xs text-amber-400">
-            {t("sessionExpiredHint")}
+            {templatesAvailable ? t("sessionExpiredHint") : t("sessionExpiredWait")}
           </p>
-          <Button
+          {templatesAvailable && <Button
             variant="ghost"
             size="sm"
             className="h-7 text-xs text-amber-400 hover:text-amber-300"
@@ -576,7 +580,7 @@ export function MessageComposer({
           >
             <LayoutTemplate className="mr-1 h-3 w-3" />
             {t("templates")}
-          </Button>
+          </Button>}
         </div>
       )}
 
@@ -652,7 +656,7 @@ export function MessageComposer({
               the full width; on sm+ it sits inline before the textarea. */}
           <div className="order-2 flex basis-full items-end gap-2 sm:order-1 sm:basis-auto">
           {/* Attach menu — photo / video / document / voice. */}
-          <DropdownMenu>
+          {!textOnly && <DropdownMenu>
             <DropdownMenuTrigger
               disabled={inputsDisabled || busy}
               title={
@@ -688,7 +692,7 @@ export function MessageComposer({
                 {t("voiceNote")}
               </DropdownMenuItem>
             </DropdownMenuContent>
-          </DropdownMenu>
+          </DropdownMenu>}
 
           {/* + menu — interactive messages + quick replies. Gated on the
               24h window like free-form text (interactive requires it). */}
@@ -707,10 +711,10 @@ export function MessageComposer({
               <Plus className="h-4 w-4" />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" className="border-border bg-popover">
-              <DropdownMenuItem onClick={() => openInteractiveBuilder()}>
+              {!textOnly && <DropdownMenuItem onClick={() => openInteractiveBuilder()}>
                 <MessageSquareDashed className="mr-2 h-4 w-4" />
                 {t("interactiveMessage")}
-              </DropdownMenuItem>
+              </DropdownMenuItem>}
               <DropdownMenuItem onClick={() => setQuickReplyOpen(true)}>
                 <Zap className="mr-2 h-4 w-4" />
                 {t("quickReplies")}
@@ -718,7 +722,7 @@ export function MessageComposer({
             </DropdownMenuContent>
           </DropdownMenu>
 
-          <GatedButton
+          {templatesAvailable && <GatedButton
             variant="ghost"
             size="sm"
             canAct={!readOnly}
@@ -728,7 +732,7 @@ export function MessageComposer({
             onClick={onOpenTemplates}
           >
             <LayoutTemplate className="h-4 w-4" />
-          </GatedButton>
+          </GatedButton>}
 
           <GatedButton
             variant="ghost"
@@ -749,6 +753,7 @@ export function MessageComposer({
           </div>
 
           <textarea
+            maxLength={textOnly ? 4096 : undefined}
             ref={textareaRef}
             value={text}
             onChange={handleChange}
@@ -757,7 +762,7 @@ export function MessageComposer({
               readOnly
                 ? t("readOnlyPlaceholder")
                 : sessionExpired
-                  ? t("sessionExpiredPlaceholder")
+                  ? templatesAvailable ? t("sessionExpiredPlaceholder") : t("sessionExpiredWait")
                   : t("typeMessagePlaceholder")
             }
             disabled={sessionExpired || readOnly}

@@ -1,5 +1,5 @@
+import { supabaseAdmin } from '@/lib/flows/admin-client'
 import { NextResponse } from 'next/server';
-import type { SupabaseClient } from '@supabase/supabase-js';
 import { requireRole, type AccountContext } from '@/lib/auth/account';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import type { TemplatePayload } from '@/lib/whatsapp/template-validators';
@@ -76,13 +76,13 @@ export function templatePayloadColumns(payload: TemplatePayload) {
 
 /** WABA id + decrypted token from whatsapp_config (400 if missing). */
 export async function loadWabaCredentials(
-  supabase: SupabaseClient,
   accountId: string
 ): Promise<{ ok: true; wabaId: string; accessToken: string } | Failure> {
-  const { data: config, error: configError } = await supabase
+  const { data: config, error: configError } = await supabaseAdmin()
     .from('whatsapp_config')
     .select('*')
     .eq('account_id', accountId)
+    .eq('is_primary', true)
     .single();
 
   if (configError || !config) {

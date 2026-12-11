@@ -38,15 +38,19 @@ export async function findExistingContact(
   db: SupabaseClient,
   accountId: string,
   phone: string,
+  channelId: string | null = null,
 ): Promise<ExistingContact | null> {
   const normalized = normalizePhone(phone);
   if (!normalized) return null;
 
-  const { data, error } = await db
+  const query = db
     .from("contacts")
     .select("*")
     .eq("account_id", accountId)
     .in("phone_normalized", phoneVariants(normalized));
+  const { data, error } = await (channelId
+    ? query.eq("channel_id", channelId)
+    : query.is("channel_id", null));
 
   if (error || !data) return null;
 

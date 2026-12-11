@@ -23,6 +23,7 @@ export interface EngineContact {
 export interface EngineRecipient {
   contact: EngineContact;
   sendTarget: WaSendTarget;
+  channelId: string | null;
 }
 
 /**
@@ -45,7 +46,9 @@ export async function resolveEngineRecipient(
   }
 
   // Same for the conversation (GHSA-m4fx-g6pr-hrw8).
-  await assertConversationInAccount(db, args.conversationId, args.accountId);
+  const channelId = await assertConversationInAccount(
+    db, args.conversationId, args.accountId, args.contactId
+  );
 
   // Phone number, or the business-scoped user ID if Meta gave none (#519).
   const sendTarget = resolveContactSendTarget(contact);
@@ -54,7 +57,7 @@ export async function resolveEngineRecipient(
       t('send.noWhatsAppAddress', { phone: contact.phone || t('send.none') })
     );
   }
-  return { contact, sendTarget };
+  return { contact, sendTarget, channelId };
 }
 
 /**

@@ -1,0 +1,91 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
+
+const { rpc } = vi.hoisted(() => ({
+  rpc: vi.fn(async () => ({ error: null })),
+}));
+const id = 'c7777777-2222-4222-8222-222222222222';
+const origin = 'https://shop.example.test';
+const session = 'a'.repeat(64);
+
+vi.mock('@/lib/flows/admin-client', () => ({
+  supabaseAdmin: () => ({
+    rpc,
+    from: () => {
+      const query = {
+        select: () => query,
+        eq: () => query,
+        maybeSingle: async () => ({
+          data: {
+            id,
+            website_origin: origin,
+            account_id: 'account-1',
+            name: 'Support',
+          },
+          error: null,
+        }),
+      };
+      return query;
+    },
+  }),
+}));
+
+import { OPTIONS, POST } from './route';
+
+const context = { params: Promise.resolve({ id }) };
+
+function request(requestOrigin: string, payload: Record<string, unknown>) {
+  return new Request(`https://chat.example.test/api/channels/website/${id}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: requestOrigin },
+    body: JSON.stringify(payload),
+  });
+}
+
+describe('public website chat endpoint', () => {
+  it('rejects another website origin without invoking inbox mutations', async () => {
+    const response = await POST(
+      request('https://other.example.test', { action: 'send', session }),
+      context
+    );
+    expect(response.status).toBe(403);
+    expect(response.headers.get('access-control-allow-origin')).toBeNull();
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it('answers preflight only for the configured origin', async () => {
+    const response = await OPTIONS(
+      new Request('https://chat.example.test', {
+        method: 'OPTIONS',
+        headers: { Origin: origin },
+      }),
+      context
+    );
+    expect(response.status).toBe(204);
+    expect(response.headers.get('access-control-allow-origin')).toBe(origin);
+  });
+
+  it('uses the hash of the widget and visitor session as the recipient', async () => {
+    const messageId = 'e7777777-2222-4222-8222-222222222222';
+    const response = await POST(
+      request(origin, {
+        action: 'send',
+        session,
+        id: messageId,
+        text: 'Namaste',
+      }),
+      context
+    );
+    expect(response.status).toBe(200);
+    expect(rpc).toHaveBeenCalledWith('receive_channel_text', {
+      p_channel_id: id,
+      p_recipient_id: createHash('sha256')
+        .update(`${id}:${session}`)
+        .digest('hex'),
+      p_display_name: 'Website visitor',
+      p_external_message_id: `website:${messageId}`,
+      p_text: 'Namaste',
+      p_received_at: expect.any(String),
+    });
+  });
+});

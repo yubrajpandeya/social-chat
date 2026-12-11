@@ -1,3 +1,4 @@
+import { supabaseAdmin } from '@/lib/flows/admin-client'
 import { NextResponse } from 'next/server'
 import { getSessionUser, resolveProfileAccountId } from '@/lib/auth/session-user'
 import { decrypt } from '@/lib/whatsapp/encryption'
@@ -50,10 +51,11 @@ export async function GET() {
     })
   }
 
-  const { data: config } = await supabase
+  const { data: config } = await supabaseAdmin()
     .from('whatsapp_config')
     .select('*')
     .eq('account_id', accountId)
+    .eq('is_primary', true)
     .maybeSingle()
 
   if (!config) {

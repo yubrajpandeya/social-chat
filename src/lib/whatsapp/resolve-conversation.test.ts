@@ -60,7 +60,8 @@ function makeDb(script: Script): SupabaseClient {
       }
       return Promise.resolve({ data: [], error: null });
     },
-    in: () => {
+    in: () => builder,
+    is: () => {
       const data = script.contactCandidatesByCall
         ? (script.contactCandidatesByCall[contactLookupCalls] ?? [])
         : (script.contactCandidates ?? []);

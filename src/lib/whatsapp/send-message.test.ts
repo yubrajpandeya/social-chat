@@ -185,11 +185,10 @@ vi.mock('@/lib/whatsapp/encryption', () => ({
 vi.mock('@/lib/flows/admin-client', () => ({
   // Only used for the best-effort "pause active flow run" write.
   supabaseAdmin: () => ({
-    from: () => ({
-      update: () => ({
-        eq: () => ({ eq: () => ({ eq: async () => ({ error: null }) }) }),
-      }),
-    }),
+    from: (table: string) => {
+      if (table === 'whatsapp_config') return sendPathDb([], {}).from(table);
+      return { update: () => ({ eq: () => ({ eq: () => ({ eq: async () => ({ error: null }) }) }) }) };
+    },
   }),
 }));
 
@@ -526,7 +525,8 @@ describe('sendMessageToConversation — statuses that beat the insert', () => {
     expect(applyPendingMessageStatuses).toHaveBeenCalledWith(
       expect.anything(),
       'acct-1',
-      'wamid.text'
+      'wamid.text',
+      undefined
     );
   });
 });

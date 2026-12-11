@@ -242,7 +242,8 @@ export function ImportModal({
       const { data: existingRows } = await supabase
         .from('contacts')
         .select('phone_normalized')
-        .eq('account_id', accountId);
+        .eq('account_id', accountId)
+        .is('channel_id', null);
       const existing = new Set(
         (existingRows ?? [])
           .map(

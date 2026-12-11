@@ -46,10 +46,9 @@ function makeSupabaseStub(
             return {
               eq(column: string, value: unknown) {
                 entry.filter = { column, value };
-                return Promise.resolve({
-                  data: opts.configRows ?? [],
-                  error: null,
-                });
+                return {
+                  eq: () => Promise.resolve({ data: opts.configRows ?? [], error: null }),
+                };
               },
             };
           },

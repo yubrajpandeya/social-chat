@@ -61,7 +61,7 @@ function InboxPageInner() {
     useState<Conversation | null>(null);
   const [activeContact, setActiveContact] = useState<Contact | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
-  const [whatsappConnected, setWhatsappConnected] = useState<boolean | null>(
+  const [channelConnected, setChannelConnected] = useState<boolean | null>(
     null
   );
   /**
@@ -202,7 +202,7 @@ function InboxPageInner() {
     }
   }, []);
 
-  // Check WhatsApp connection status on mount
+  // Check for a connected messaging channel on mount
   useEffect(() => {
     const checkConnection = async () => {
       const supabase = createClient();
@@ -213,12 +213,6 @@ function InboxPageInner() {
 
       if (!user) return;
 
-      // whatsapp_config is one-row-per-account post-multi-user, so
-      // the previous `.eq('user_id', user.id)` would miss the row
-      // for any teammate who didn't personally save the config —
-      // the "WhatsApp not connected" banner would show in the
-      // shared inbox even though the admin had it configured.
-      // Resolve account_id via the profile and query by that.
       const { data: profile } = await supabase
         .from("profiles")
         .select("account_id")
@@ -226,17 +220,18 @@ function InboxPageInner() {
         .maybeSingle();
       const accountId = profile?.account_id as string | undefined;
       if (!accountId) {
-        setWhatsappConnected(false);
+        setChannelConnected(false);
         return;
       }
 
-      const { data } = await supabase
-        .from("whatsapp_config")
-        .select("status")
+      const { data, error } = await supabase
+        .from("channels")
+        .select("id")
         .eq("account_id", accountId)
-        .maybeSingle();
+        .eq("connected", true)
+        .limit(1);
 
-      setWhatsappConnected(data?.status === "connected");
+      if (!error) setChannelConnected(!!data?.length);
     };
 
     checkConnection();
@@ -621,13 +616,13 @@ function InboxPageInner() {
 
   return (
     <div className="-m-4 flex h-[calc(100vh-3.5rem)] flex-col overflow-hidden sm:-m-6">
-      {/* WhatsApp connection banner — in the flex column, not absolute,
+      {/* Channel connection banner — in the flex column, not absolute,
           so it pushes the panels down instead of overlapping them. */}
-      {whatsappConnected === false && (
+      {channelConnected === false && (
         <div className="flex shrink-0 items-center justify-center gap-2 border-b border-amber-500/20 bg-amber-500/10 px-4 py-2">
           <WifiOff className="h-4 w-4 text-amber-400" />
           <p className="text-xs text-amber-400">
-            {t("whatsappNotConnected")}
+            {t("channelsNotConnected")}
           </p>
         </div>
       )}

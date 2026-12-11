@@ -75,6 +75,7 @@ export function ConversationList({
 
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<InboxFilter>(initialFilter);
+  const [selectedChannel, setSelectedChannel] = useState("");
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -174,8 +175,17 @@ export function ConversationList({
     return m;
   }, [tags]);
 
+  const channels = useMemo(() => {
+    const byId = new Map<string, string>();
+    for (const { channel } of conversations) {
+      if (channel) byId.set(channel.id, channel.name);
+    }
+    return Array.from(byId).sort((a, b) => a[1].localeCompare(b[1]));
+  }, [conversations]);
+
   const filtered = useMemo(() => {
     let result = applyInboxFilter(conversations, filter, now);
+    if (selectedChannel) result = result.filter((c) => c.channel_id === selectedChannel);
 
     // Contact-based filters (tags via OR logic, exact company match).
     if (selectedTagIds.length > 0 || selectedCompany !== null) {
@@ -198,7 +208,7 @@ export function ConversationList({
     }
 
     return result;
-  }, [conversations, filter, now, search, selectedTagIds, selectedCompany]);
+  }, [conversations, filter, now, search, selectedTagIds, selectedCompany, selectedChannel]);
 
   const toggleTag = useCallback((id: string) => {
     setSelectedTagIds((prev) =>
@@ -288,6 +298,18 @@ export function ConversationList({
               ))}
             </DropdownMenuContent>
           </DropdownMenu>
+
+          {channels.length > 1 && (
+            <select
+              aria-label={t("channel")}
+              className="h-7 max-w-44 rounded-md bg-transparent px-2 text-xs text-muted-foreground hover:bg-muted"
+              value={selectedChannel}
+              onChange={(event) => setSelectedChannel(event.target.value)}
+            >
+              <option value="">{t("allChannels")}</option>
+              {channels.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+            </select>
+          )}
 
           {tags.length > 0 && (
             <DropdownMenu>
@@ -509,6 +531,7 @@ function ConversationItem({
         </div>
         <div className="mt-0.5 flex items-center justify-between gap-2">
           <p className="truncate text-xs text-muted-foreground">
+            {conversation.channel?.name && <span className="font-medium">{conversation.channel.name} · </span>}
             {conversation.last_message_text || t("noMessagesYet")}
           </p>
           <div className="flex shrink-0 items-center gap-1.5">

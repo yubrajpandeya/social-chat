@@ -145,10 +145,11 @@ vi.mock('@/lib/supabase/server', () => ({
 
 vi.mock('@/lib/flows/admin-client', () => ({
   supabaseAdmin: () => ({
-    from: () => {
+    from: (table: string) => {
+      if (table === 'whatsapp_config') return supabaseMock.from(table)
       const b: Record<string, unknown> = {}
       const chain = () => b
-      for (const m of ['update', 'eq', 'select']) b[m] = vi.fn(chain)
+      for (const m of ['update', 'eq', 'is', 'select']) b[m] = vi.fn(chain)
       b.then = (resolve: (v: unknown) => unknown) =>
         resolve({ data: null, error: null })
       return b

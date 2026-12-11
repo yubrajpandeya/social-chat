@@ -1,3 +1,4 @@
+import { supabaseAdmin } from '@/lib/flows/admin-client'
 import { NextResponse } from 'next/server'
 import {
   ForbiddenError,
@@ -144,10 +145,11 @@ export async function PATCH(request: Request, context: TemplateIdContext) {
     }
 
     if (!isDryRun()) {
-      const { data: config, error: configError } = await supabase
+      const { data: config, error: configError } = await supabaseAdmin()
         .from('whatsapp_config')
         .select('*')
         .eq('account_id', accountId)
+        .eq('is_primary', true)
         .single()
       if (configError || !config) {
         return NextResponse.json(
@@ -257,10 +259,11 @@ export async function DELETE(_request: Request, context: TemplateIdContext) {
     }
 
     if (existing.meta_template_id && !isDryRun()) {
-      const { data: config, error: configError } = await supabase
+      const { data: config, error: configError } = await supabaseAdmin()
         .from('whatsapp_config')
         .select('*')
         .eq('account_id', accountId)
+        .eq('is_primary', true)
         .single()
       if (configError || !config || !config.waba_id) {
         return NextResponse.json(

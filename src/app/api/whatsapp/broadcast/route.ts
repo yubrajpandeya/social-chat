@@ -1,3 +1,4 @@
+import { supabaseAdmin } from '@/lib/flows/admin-client'
 import { NextResponse } from 'next/server'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { sendTemplateMessage } from '@/lib/whatsapp/meta-api'
@@ -123,10 +124,11 @@ export async function POST(request: Request) {
       )
     }
 
-    const { data: config, error: configError } = await supabase
+    const { data: config, error: configError } = await supabaseAdmin()
       .from('whatsapp_config')
       .select('*')
       .eq('account_id', accountId)
+      .eq('is_primary', true)
       .single()
 
     if (configError || !config) {

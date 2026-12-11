@@ -17,6 +17,7 @@ export interface IncomingMessageStatus {
   status: string
   failure: MessageStatusFailure | null
   statusAt: string | null
+  channelId?: string | null
 }
 
 export interface AdvancedMessage {
@@ -41,12 +42,14 @@ async function findAccountMessages(
   db: SupabaseClient,
   accountId: string,
   wamid: string,
+  channelId?: string | null,
 ): Promise<AccountMessage[] | null> {
-  const { data, error } = await db
+  const lookup = db
     .from('messages')
-    .select('id, conversation_id, status, conversations!inner(account_id)')
+    .select('id, conversation_id, status, conversations!inner(account_id, channel_id)')
     .eq('message_id', wamid)
     .eq('conversations.account_id', accountId)
+  const { data, error } = await (channelId ? lookup.eq('conversations.channel_id', channelId) : lookup)
 
   if (error) {
     console.error('[message-status] message lookup failed:', error.message)
@@ -95,6 +98,7 @@ async function storePendingStatus(
   const { error } = await db.from('pending_message_statuses').upsert(
     {
       account_id: accountId,
+      channel_id: incoming.channelId ?? null,
       wamid: incoming.wamid,
       status: incoming.status,
       error_code: incoming.failure?.code ?? null,
@@ -102,7 +106,7 @@ async function storePendingStatus(
       error_details: incoming.failure?.details ?? null,
       status_at: incoming.statusAt,
     },
-    { onConflict: 'account_id,wamid,status', ignoreDuplicates: true },
+    { onConflict: 'account_id,channel_id,wamid,status', ignoreDuplicates: true },
   )
   if (error) {
     console.error('[message-status] parking early status failed:', error.message)
@@ -122,14 +126,16 @@ export async function applyPendingMessageStatuses(
   db: SupabaseClient,
   accountId: string,
   wamid: string,
+  channelId?: string | null,
 ): Promise<AdvancedMessage[]> {
   if (!wamid) return []
 
-  const { data: pending, error } = await db
+  const lookup = db
     .from('pending_message_statuses')
     .select('status, error_code, error_title, error_details')
     .eq('account_id', accountId)
     .eq('wamid', wamid)
+  const { data: pending, error } = await (channelId ? lookup.eq('channel_id', channelId) : lookup.is('channel_id', null))
 
   if (error) {
     console.error('[message-status] early status lookup failed:', error.message)
@@ -138,7 +144,7 @@ export async function applyPendingMessageStatuses(
   const parked = (pending ?? []) as PendingStatusRow[]
   if (parked.length === 0) return []
 
-  const rows = await findAccountMessages(db, accountId, wamid)
+  const rows = await findAccountMessages(db, accountId, wamid, channelId)
   if (!rows || rows.length === 0) return []
 
   const advanced: AdvancedMessage[] = []
@@ -160,11 +166,12 @@ export async function applyPendingMessageStatuses(
     advanced.push(...(await advanceMessages(db, [row], target, failure)))
   }
 
-  const { error: clearError } = await db
+  const clear = db
     .from('pending_message_statuses')
     .delete()
     .eq('account_id', accountId)
     .eq('wamid', wamid)
+  const { error: clearError } = await (channelId ? clear.eq('channel_id', channelId) : clear.is('channel_id', null))
   if (clearError) {
     console.error('[message-status] clearing applied early statuses failed:', clearError.message)
   }
@@ -178,12 +185,12 @@ export async function applyMessageStatus(
   incoming: IncomingMessageStatus,
 ): Promise<AdvancedMessage[]> {
   if (!isMessageStatus(incoming.status)) return []
-  const rows = await findAccountMessages(db, accountId, incoming.wamid)
+  const rows = await findAccountMessages(db, accountId, incoming.wamid, incoming.channelId)
   if (!rows) return []
   if (rows.length > 0) {
     return advanceMessages(db, rows, incoming.status, incoming.failure)
   }
 
   await storePendingStatus(db, accountId, incoming)
-  return applyPendingMessageStatuses(db, accountId, incoming.wamid)
+  return applyPendingMessageStatuses(db, accountId, incoming.wamid, incoming.channelId)
 }

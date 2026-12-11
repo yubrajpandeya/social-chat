@@ -17,7 +17,9 @@
     "linkInvalid": "Não foi possível entrar com esse link. Se estava confirmando seu e-mail, ele já pode estar verificado — basta entrar abaixo. Para redefinir a senha, peça um novo link e abra-o no mesmo navegador em que o solicitou."
   },
   "Sidebar": {
-    "title": "Modelo de CRM para WhatsApp",
+    "title": "Bisup Chat",
+    "channels": "Canais",
+    "reports": "Relatórios",
     "primaryNav": "Principal",
     "dashboard": "Painel",
     "inbox": "Caixa de entrada",
@@ -330,10 +332,13 @@
   },
   "Inbox": {
     "page": {
+      "channelsNotConnected": "Conecte um canal de mensagens para começar a receber conversas.",
       "whatsappNotConnected": "O WhatsApp® não está conectado. Vá em Configurações para conectar sua conta.",
       "openConversationFailed": "Não foi possível abrir a conversa. Atualize a caixa de entrada e tente novamente."
     },
     "conversationList": {
+      "allChannels": "Todos os canais",
+      "channel": "Canal",
       "searchPlaceholder": "Buscar conversas...",
       "filterAll": "Todas",
       "filterUnread": "Não lidas",
@@ -398,6 +403,7 @@
     },
     "composer": {
       "draftHint": "Toque em ✨ para redigir uma resposta com IA — você pode editá-la antes de enviar",
+      "sessionExpiredWait": "Aguarde o cliente enviar uma mensagem antes de responder.",
       "sessionExpiredHint": "A sessão de 24 horas expirou. Use um modelo para retomar o contato.",
       "templates": "Modelos",
       "readOnlyPlaceholder": "Somente leitura — visualizadores podem navegar, mas não responder",
@@ -2248,6 +2254,7 @@
       "saveFailed": "Falha ao salvar.",
       "removeSuccess": "Configuração de IA removida.",
       "removeFailed": "Falha ao remover.",
+      "useSipalu": "Usar Sipalu One",
       "providerOpenAiCompatible": "API compatível com OpenAI",
       "baseUrl": "URL base",
       "baseUrlHint": "URL base da API compatível com OpenAI, por exemplo https://api.groq.com/openai/v1. O caminho /chat/completions é adicionado automaticamente, a menos que você informe esse caminho.",

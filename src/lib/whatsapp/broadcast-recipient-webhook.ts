@@ -15,6 +15,7 @@ export interface RecipientStatusEvent {
   status: string;
   occurredAt: string;
   failure: RecipientStatusFailure | null;
+  accountId?: string;
 }
 
 export type RecipientStatusOutcome = 'updated' | 'skipped' | 'error';
@@ -40,12 +41,24 @@ export async function applyBroadcastRecipientStatus(
   if (event.status === 'read') update.read_at = event.occurredAt;
   if (event.failure) update.error_message = failureMessage(event.failure);
 
-  const { data, error } = await db
+  let ids: string[] | null = null;
+  if (event.accountId) {
+    const { data, error } = await db.from('broadcast_recipients').select('id, broadcasts!inner(account_id)')
+      .eq('whatsapp_message_id', event.whatsappMessageId).eq('broadcasts.account_id', event.accountId);
+    if (error) {
+      console.error('Error resolving broadcast recipients for status:', error);
+      return 'error';
+    }
+    ids = (data ?? []).map((row) => row.id);
+    if (ids.length === 0) return 'skipped';
+  }
+
+  const query = db
     .from('broadcast_recipients')
     .update(update)
     .eq('whatsapp_message_id', event.whatsappMessageId)
-    .in('status', predecessors)
-    .select('id');
+    .in('status', predecessors);
+  const { data, error } = await (ids ? query.in('id', ids) : query).select('id');
 
   if (error) {
     console.error('Error updating broadcast recipient status:', error);

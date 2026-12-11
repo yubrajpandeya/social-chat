@@ -17,7 +17,9 @@
     "linkInvalid": "That link couldn’t be used to sign you in. If you were confirming your email, it may already be verified — just sign in below. For a password reset, request a new link and open it in the same browser you requested it from."
   },
   "Sidebar": {
-    "title": "CRM Template for WhatsApp",
+    "title": "Bisup Chat",
+    "channels": "Channels",
+    "reports": "Reports",
     "primaryNav": "Primary",
     "dashboard": "Dashboard",
     "inbox": "Inbox",
@@ -330,10 +332,13 @@
   },
   "Inbox": {
     "page": {
+      "channelsNotConnected": "Connect a messaging channel to start receiving conversations.",
       "whatsappNotConnected": "WhatsApp® is not connected. Go to Settings to connect your account.",
       "openConversationFailed": "Couldn't open the conversation. Refresh the inbox and try again."
     },
     "conversationList": {
+      "allChannels": "All channels",
+      "channel": "Channel",
       "searchPlaceholder": "Search conversations...",
       "filterAll": "All",
       "filterUnread": "Unread",
@@ -398,6 +403,7 @@
     },
     "composer": {
       "draftHint": "Tap the ✨ to draft a reply with AI — you can edit it before sending",
+      "sessionExpiredWait": "Wait for the customer to send a message before replying.",
       "sessionExpiredHint": "24-hour session expired. Use a template to re-engage.",
       "templates": "Templates",
       "readOnlyPlaceholder": "Read-only — viewers can browse but not reply",
@@ -2248,6 +2254,7 @@
       "saveFailed": "Failed to save.",
       "removeSuccess": "AI configuration removed.",
       "removeFailed": "Failed to remove.",
+      "useSipalu": "Use Sipalu One",
       "providerOpenAiCompatible": "OpenAI-compatible API",
       "baseUrl": "Base URL",
       "baseUrlHint": "Base URL for the OpenAI-compatible API, for example https://api.groq.com/openai/v1. /chat/completions is added automatically unless you include that path yourself.",

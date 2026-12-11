@@ -140,7 +140,8 @@ export async function planBroadcastResume(
   db: SupabaseClient,
   accountId: string,
   broadcastId: string,
-  scope: ResumeScope
+  scope: ResumeScope,
+  credentialDb: SupabaseClient = db,
 ): Promise<ResumePlan> {
   const { data: broadcast, error: bcError } = await db
     .from('broadcasts')
@@ -225,10 +226,11 @@ export async function planBroadcastResume(
     );
   }
 
-  const { data: config, error: configError } = await db
+  const { data: config, error: configError } = await credentialDb
     .from('whatsapp_config')
     .select('*')
     .eq('account_id', accountId)
+    .eq('is_primary', true)
     .single();
   if (configError || !config) {
     throw new BroadcastError(

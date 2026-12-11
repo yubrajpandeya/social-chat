@@ -89,7 +89,8 @@ export async function POST(
       supabase,
       accountId,
       id,
-      scope
+      scope,
+      supabaseAdmin(),
     );
 
     await markBroadcastSending(supabase, id);

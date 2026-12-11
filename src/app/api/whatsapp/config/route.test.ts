@@ -32,6 +32,8 @@ function makeSupabaseMock() {
             data: { account_id: 'acct-1', account_role: callerRole },
             error: null,
           }
+        case 'channels':
+          return { data: storedConfig ? { external_id: storedConfig.phone_number_id } : null, error: null }
         case 'accounts':
           return { data: { id: 'acct-1', name: 'Acme' }, error: null }
         case 'whatsapp_config':
@@ -88,7 +90,9 @@ vi.mock('@supabase/supabase-js', () => ({
       serviceRole.lookups += 1
       const b: Record<string, unknown> = {}
       for (const m of ['select', 'neq']) b[m] = vi.fn(() => b)
+      let filterByPhone = false
       b.eq = vi.fn((column: string, value: unknown) => {
+        if (column === 'phone_number_id') filterByPhone = true
         if (table === 'whatsapp_config') serviceRoleConfigScopes.push([column, value])
         return b
       })
@@ -100,7 +104,8 @@ vi.mock('@supabase/supabase-js', () => ({
         if (table === 'whatsapp_config') configUpdates.push(patch)
         return b
       })
-      b.maybeSingle = vi.fn(async () => ({ data: null, error: null }))
+      b.delete = vi.fn(() => { configDeletes += 1; return b })
+      b.maybeSingle = vi.fn(async () => ({ data: filterByPhone ? null : storedConfig, error: null }))
       b.then = (resolve: (v: unknown) => unknown) => resolve({ data: null, error: null })
       return b
     }),
@@ -229,30 +234,12 @@ describe('POST /api/whatsapp/config write path', () => {
 describe('POST /api/whatsapp/config registration state', () => {
   const REGISTERED_AT = '2026-01-01T00:00:00.000Z'
 
-  it('clears registered_at when the phone number changes and no PIN is given', async () => {
+  it('keeps the original number attached to existing history', async () => {
     storedConfig = { ...STORED_CONFIG, registered_at: REGISTERED_AT }
-    meta.verifyPhoneNumber.mockResolvedValueOnce({
-      id: '999888777',
-      display_phone_number: '+1 555 0199',
-    })
-    meta.listWabaPhoneNumbers.mockResolvedValueOnce([{ id: '999888777' }])
-
     const res = await saveConfig({ phone_number_id: '999888777', pin: undefined })
-    const body = await res.json()
-
-    expect(res.status).toBe(200)
-    expect(body).toMatchObject({
-      success: true,
-      saved: true,
-      registered: false,
-      registration_skipped: true,
-    })
+    expect(res.status).toBe(409)
     expect(meta.registerPhoneNumber).not.toHaveBeenCalled()
-    expect(configUpdates).toHaveLength(1)
-    expect(configUpdates[0]).toMatchObject({
-      phone_number_id: '999888777',
-      registered_at: null,
-    })
+    expect(configUpdates).toHaveLength(0)
   })
 
   it('keeps registered_at when the same registered number is saved without a PIN', async () => {

@@ -99,10 +99,11 @@ export async function GET() {
       )
     }
 
-    const { data: config, error: configError } = await supabase
+    const { data: config, error: configError } = await supabaseAdmin()
       .from('whatsapp_config')
       .select('phone_number_id, waba_id, access_token, status')
       .eq('account_id', accountId)
+      .eq('is_primary', true)
       .maybeSingle()
 
     if (configError) {
@@ -232,8 +233,13 @@ export async function POST(request: Request) {
 
     const body = await request.json()
     const { phone_number_id, waba_id, access_token, verify_token, pin } = body
+    const isPrimary = new URL(request.url).searchParams.get('additional') !== '1'
+    const channelName = typeof body.channel_name === 'string' ? body.channel_name.trim() : ''
+    if (!isPrimary && (!channelName || channelName.length > 100 || !isNumericMetaId(waba_id))) {
+      return NextResponse.json({ error: 'A channel name and WhatsApp Business Account ID are required.' }, { status: 400 })
+    }
 
-    if (!access_token || !phone_number_id) {
+    if (typeof access_token !== 'string' || !access_token || access_token.length > 4096 || !phone_number_id) {
       return NextResponse.json(
         { error: t('whatsappConfig.credentialsRequired') },
         { status: 400 }
@@ -284,9 +290,8 @@ export async function POST(request: Request) {
     // all share one config; the conflict is between accounts.
     const { data: claimed, error: claimedError } = await supabaseAdmin()
       .from('whatsapp_config')
-      .select('account_id')
+      .select('account_id, is_primary')
       .eq('phone_number_id', phone_number_id)
-      .neq('account_id', accountId)
       .maybeSingle()
 
     if (claimedError) {
@@ -297,7 +302,8 @@ export async function POST(request: Request) {
       )
     }
 
-    if (claimed) {
+    if (claimed && (claimed.account_id !== accountId ||
+      (typeof claimed.is_primary === 'boolean' && claimed.is_primary !== isPrimary))) {
       return NextResponse.json(
         {
           error:
@@ -305,6 +311,20 @@ export async function POST(request: Request) {
         },
         { status: 409 }
       )
+    }
+
+    // Preserve the original channel of existing conversations when an
+    // administrator reconnects. A different number is a separate channel.
+    if (isPrimary) {
+      const { data: primary, error } = await supabase.from('channels')
+        .select('external_id')
+        .eq('account_id', accountId)
+        .eq('is_primary', true)
+        .maybeSingle()
+      if (error) return toErrorResponse(error)
+      if (primary && primary.external_id !== phone_number_id) {
+        return NextResponse.json({ error: 'Add the new phone number as a separate channel to preserve the original conversation history.' }, { status: 409 })
+      }
     }
 
     // Verify credentials with Meta BEFORE saving
@@ -357,11 +377,18 @@ export async function POST(request: Request) {
     // around), and we need the stored verify_token — the settings form
     // never shows it, so a save that leaves the field blank must keep it
     // rather than null it out.
-    const { data: existing } = await supabase
+    const existingQuery = supabaseAdmin()
       .from('whatsapp_config')
-      .select('id, registered_at, phone_number_id, verify_token')
+      .select('id, registered_at, phone_number_id, waba_id, verify_token, enabled')
       .eq('account_id', accountId)
-      .maybeSingle()
+      .eq('is_primary', isPrimary)
+    const { data: existing, error: existingError } = await (isPrimary
+      ? existingQuery
+      : existingQuery.eq('phone_number_id', phone_number_id)).maybeSingle()
+    if (existingError) return toErrorResponse(existingError)
+    if (existing?.waba_id && existing.waba_id !== waba_id) {
+      return NextResponse.json({ error: 'Changing the WhatsApp Business Account on an existing channel requires a planned migration.' }, { status: 409 })
+    }
 
     // Encrypt sensitive tokens before storing
     let encryptedAccessToken: string
@@ -467,6 +494,8 @@ export async function POST(request: Request) {
     const baseRow = {
       phone_number_id,
       waba_id: waba_id || null,
+      is_primary: isPrimary,
+      ...(isPrimary ? {} : { channel_name: channelName }),
       access_token: encryptedAccessToken,
       verify_token: encryptedVerifyToken,
       status: registrationError ? 'disconnected' : 'connected',
@@ -482,6 +511,7 @@ export async function POST(request: Request) {
         .from('whatsapp_config')
         .update(baseRow)
         .eq('account_id', accountId)
+        .eq('id', existing.id)
 
       if (updateError) {
         console.error('Error updating whatsapp_config:', updateError)
@@ -556,12 +586,13 @@ export async function POST(request: Request) {
  */
 export async function DELETE() {
   try {
-    const { supabase, accountId } = await requireRole('admin')
+    const { accountId } = await requireRole('admin')
 
-    const { error: deleteError } = await supabase
+    const { error: deleteError } = await supabaseAdmin()
       .from('whatsapp_config')
       .delete()
       .eq('account_id', accountId)
+      .eq('is_primary', true)
 
     if (deleteError) {
       console.error('Error deleting whatsapp_config:', deleteError)

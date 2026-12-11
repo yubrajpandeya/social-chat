@@ -315,6 +315,7 @@ async function createStubForUnknownTemplate(p: StubParams): Promise<void> {
     .from('whatsapp_config')
     .select('account_id, user_id')
     .eq('waba_id', wabaId)
+    .eq('is_primary', true)
 
   if (configError) {
     console.error(

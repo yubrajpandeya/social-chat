@@ -174,7 +174,7 @@ export async function POST(request: Request) {
       metaTemplateId = `dry-run-${crypto.randomUUID()}`
       metaStatus = 'PENDING'
     } else {
-      const creds = await loadWabaCredentials(supabase, accountId)
+      const creds = await loadWabaCredentials(accountId)
       if (!creds.ok) return creds.response
       const { wabaId, accessToken } = creds
 

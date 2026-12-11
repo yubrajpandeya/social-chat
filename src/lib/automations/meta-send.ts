@@ -4,6 +4,7 @@ import {
   engineSendInteractiveButtons,
   engineSendInteractiveList,
 } from '@/lib/flows/meta-send'
+import { whatsappConfigForChannel } from '@/lib/whatsapp/channel-config'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import {
   persistBotMessage,
@@ -117,15 +118,14 @@ async function sendViaMeta(input: SendInput): Promise<{ whatsapp_message_id: str
 
   const recipient = await resolveEngineRecipient(db, input)
 
-  const { data: config, error: configErr } = await db
-    .from('whatsapp_config')
-    .select('*')
-    .eq('account_id', input.accountId)
-    .single()
-  if (configErr || !config) {
+  const { data: config, error: configErr } = await whatsappConfigForChannel(db, input.accountId, recipient.channelId).single()
+  if (configErr || !config || config.enabled === false) {
     throw new Error(t('send.notConfigured'))
   }
 
+  if (input.kind === 'template' && config.is_primary === false) {
+    throw new Error('Templates are managed on the primary WhatsApp channel.')
+  }
   const accessToken = decrypt(config.access_token)
 
   // Local template row. A missing row is fine: the send still goes

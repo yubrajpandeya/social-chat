@@ -139,7 +139,7 @@ export async function POST() {
     if (!auth.ok) return auth.response
     const { supabase, accountId, userId } = auth.ctx
 
-    const creds = await loadWabaCredentials(supabase, accountId)
+    const creds = await loadWabaCredentials(accountId)
     if (!creds.ok) return creds.response
     const { wabaId, accessToken } = creds
 

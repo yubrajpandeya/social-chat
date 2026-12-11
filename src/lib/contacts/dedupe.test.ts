@@ -89,8 +89,10 @@ describe("findExistingContact", () => {
       eq: () => builder,
       in: (column: string, values: string[]) => {
         calls.push({ column, values });
-        return Promise.resolve({ data: rows, error: null });
+        return builder;
       },
+      is: () => builder,
+      then: (resolve: (value: unknown) => void) => resolve({ data: rows, error: null }),
     };
     const db = { from: () => builder } as unknown as SupabaseClient;
     return { db, calls };

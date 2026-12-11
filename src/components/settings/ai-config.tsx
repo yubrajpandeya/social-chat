@@ -282,6 +282,17 @@ export function AiConfig() {
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
+            <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => {
+              if (provider !== 'openai_compatible' || baseUrl !== 'https://llm.sipalu.ai/v1') {
+                setApiKey('');
+                setKeyEdited(true);
+              }
+              setProvider('openai_compatible');
+              setBaseUrl('https://llm.sipalu.ai/v1');
+              setModel('sipalu-one');
+            }}>
+              {t('useSipalu')}
+            </Button>
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-2">
                 <Label>{t('provider')}</Label>
