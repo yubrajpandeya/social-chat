@@ -7,8 +7,11 @@ import {
 } from '@/lib/auth/account';
 import { canEditSettings } from '@/lib/auth/roles';
 import { ChannelManager } from '@/components/channels/channel-manager';
+import { MetaConnection } from '@/components/channels/meta-connection';
 
-export default async function ChannelsPage() {
+export default async function ChannelsPage({ searchParams }: {
+  searchParams: Promise<{ meta_session?: string | string[]; meta_error?: string | string[] }>;
+}) {
   const context = await requireRole('viewer').catch((error: unknown) => {
     if (error instanceof UnauthorizedError || error instanceof ForbiddenError)
       return null;
@@ -21,7 +24,7 @@ export default async function ChannelsPage() {
       </p>
     );
 
-  const [channels, connections] = await Promise.all([
+  const [channels, connections, params] = await Promise.all([
     context.supabase
       .from('channels')
       .select('id, name, kind, external_id, is_primary, connected')
@@ -32,7 +35,11 @@ export default async function ChannelsPage() {
       .from('whatsapp_config')
       .select('channel_id, enabled, waba_id')
       .eq('account_id', context.accountId),
+    searchParams,
   ]);
+  const canManage = canEditSettings(context.role);
+  const metaSession = typeof params.meta_session === 'string' ? params.meta_session : undefined;
+  const metaError = typeof params.meta_error === 'string' ? params.meta_error : undefined;
 
   return (
     <section className="mx-auto max-w-5xl space-y-6">
@@ -50,6 +57,7 @@ export default async function ChannelsPage() {
           <Cable className="size-4" aria-hidden="true" /> Open inbox
         </Link>
       </header>
+      {canManage && <MetaConnection key={metaSession ?? metaError ?? 'blank'} session={metaSession} errorCode={metaError} />}
       {channels.error || connections.error ? (
         <p
           role="alert"
@@ -61,7 +69,7 @@ export default async function ChannelsPage() {
         <ChannelManager
           channels={channels.data}
           connections={connections.data}
-          canManage={canEditSettings(context.role)}
+          canManage={canManage}
         />
       )}
     </section>

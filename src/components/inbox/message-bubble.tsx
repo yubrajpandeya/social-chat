@@ -446,9 +446,9 @@ export function MessageBubble({
               isAgent ? "text-primary-foreground/70" : "text-muted-foreground",
             )}
           >
-            {time}
+            {time}{message.is_historical && ` · ${t("imported")}`}
           </span>
-          {isAgent && <StatusIcon status={message.status} title={failure} />}
+          {isAgent && !message.is_historical && <StatusIcon status={message.status} title={failure} />}
         </div>
       </div>
       {failure && (

@@ -448,6 +448,7 @@
       "uploadFailed": "Upload failed."
     },
     "bubble": {
+      "imported": "Imported",
       "photo": "Photo",
       "video": "Video",
       "audio": "Audio",

@@ -1,0 +1,51 @@
+# Provider setup
+
+Apply migrations 070 through 074 before using the channel directory, reports and archive importer. Keep the Supabase service role, encryption key and provider credentials in the server environment. See [.env.local.example](../.env.local.example).
+
+## WhatsApp
+
+Connect the original number under **Settings → WhatsApp**. Use **Channels → Add WhatsApp number** for each additional number. Enter a channel name, phone number ID, WABA ID and an authorized Meta system-user token. Enter the registration PIN when Meta requires registration. The existing webhook callback is `/api/whatsapp/webhook`. Configure the corresponding app secret, webhook verification token, WABA subscription and `messages` field. The health action shows Meta's available quality and messaging information, recorded app subscription and registration error. Consult the [WhatsApp Cloud API](https://developers.facebook.com/documentation/business-messaging/whatsapp/overview/).
+
+The primary line owns account-wide templates and campaigns. Other lines support conversation-specific replies, reactions and existing WhatsApp flows. Keep the original number's configuration for historical routing. A paused additional line retains its credentials and history and stops accepting inbound messages or attempting sends.
+
+An administrator can open a WhatsApp thread in the inbox and select **Import WhatsApp history**. Select a one-to-one `.txt` export up to 2 MB and 5,000 text messages. Choose the export's date order and UTC offset, then identify the business sender. Review the preview and check for duplicates before confirming the import. The importer skips common attachments and system entries. It preserves timestamps and deduplicates repeated imports of the same text. Imported rows appear as historical messages and do not open a WhatsApp reply window or affect live activity reports. The importer applies a single UTC offset per file, so exports spanning daylight-saving changes may need separate files.
+
+## Messenger and Page-linked Instagram
+
+Set `BISUP_PUBLIC_URL`, `META_SOCIAL_APP_ID`, `META_SOCIAL_APP_SECRET` and `META_SOCIAL_VERIFY_TOKEN`. In the Meta app register the exact public redirect URI `/api/channels/meta/oauth/callback`. Configure the `/api/channels/meta/webhook` callback for Page and Instagram message events. Use the social app's verify token for the handshake.
+
+Enable Facebook Login and the approved Page permissions `pages_show_list`, `pages_manage_metadata`, `pages_messaging` and `pages_read_engagement`. The Instagram connection also requests `instagram_basic` and `instagram_manage_messages`. When using Facebook Login for Business, set the corresponding configuration IDs and match the permissions in their Meta configuration. Test with eligible app roles before relying on Advanced Access for external users.
+
+In **Channels**, select Messenger or Instagram, authorize in Facebook, then select the Facebook Page or linked Instagram professional account. This path supports private text and standard 24-hour replies. Standalone Instagram Login, attachments and delivery receipts are outside the current implementation. See [Facebook Login](https://developers.facebook.com/documentation/facebook-login/guides/advanced/manual-flow), [Page webhooks](https://developers.facebook.com/docs/graph-api/webhooks/getting-started/webhooks-for-pages/) and [Meta messaging](https://developers.facebook.com/docs/messenger-platform/send-messages/).
+
+## Telegram
+
+Set `BISUP_PUBLIC_URL` to the app's public HTTPS origin. Create a bot with BotFather and open **Channels → Add Telegram bot**. Bisup Chat verifies the token and sets its HTTPS webhook. Use a dedicated bot because Telegram registers a single webhook per bot. Send a private text to the bot and reply from the inbox to check both directions. See the [Telegram Bot API](https://core.telegram.org/bots/api#setwebhook).
+
+## Website chat
+
+Open **Channels → Add website chat**, enter the exact HTTPS origin where the widget will run, and copy the installation script. Use one widget per website origin in the workspace. Paste it into the site's page template.
+
+```html
+<script src="https://chat.bisup.com/widget.js" data-widget-id="WORKSPACE_WIDGET_ID" async></script>
+```
+
+Configure the site's Content Security Policy to permit the script and API connections to the Bisup Chat origin and the widget's inline stylesheet. Guest history is tied to the browser session and the widget shows the latest 50 messages. Guest replies refresh while the chat is open.
+
+## Sipalu One
+
+Open **AI Agents → Configuration** and select **Use Sipalu One**. The preset uses model `sipalu-one` and base URL `https://llm.sipalu.ai/v1`. Enter the workspace's Sipalu key, test it, and save. Review the workspace knowledge base before enabling WhatsApp auto-replies. Use the playground to verify English, Nepali and Roman Nepali behavior against the workspace's own examples.
+
+## WHMCS
+
+Set `WHMCS_WORKSPACE_ID` to the single workspace authorized to see Bisup Host data. Set `WHMCS_API_IDENTIFIER` and `WHMCS_API_SECRET` from a WHMCS API credential whose role allows only `GetClientsDetails`, `GetClientsProducts`, `GetClientsDomains` and `GetInvoices`. If WHMCS requires an IP allowlist, add the app server's egress IP. The default base URL is `https://my.bisup.com`. Use `WHMCS_BASE_URL` for staging. An authenticated agent can load up to ten results per group from the inbox contact sidebar for the CRM contact's recorded email. See [WHMCS API access control](https://developers.whmcs.com/api/access-control/) and the [API reference](https://developers.whmcs.com/api-reference/).
+
+## External verification checklist
+
+- Meta test phone numbers, WABA ownership, app permissions and a signed callback for each number.
+- A Facebook test Page, linked Instagram professional test account, approved app permissions and active callback subscriptions.
+- Dedicated Telegram bot and a reachable HTTPS callback.
+- A controlled website origin for first-message, resume and reply testing.
+- Sipalu workspace API key and model access.
+- WHMCS read-only test credential and a known contact, service, domain and invoice.
+- Production services remain separate from staging credentials and validation.

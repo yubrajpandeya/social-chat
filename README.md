@@ -1,4 +1,12 @@
-# wacrm — open-source WhatsApp CRM
+# Bisup Chat
+
+Bisup Chat is a self-hosted customer engagement workspace built on WACRM.
+It combines WhatsApp, Messenger, Page-linked Instagram, Telegram and website conversations in one inbox with
+customer records, team workflows, Sipalu One configuration, WHMCS lookup and
+channel reports. See [architecture](docs/architecture.md),
+[provider setup](docs/integration-guide.md) and [deployment](docs/deployment-guide.md).
+
+## Upstream WACRM
 
 > Free, MIT-licensed, self-hosted CRM for WhatsApp® — shared inbox,
 > contacts, sales pipelines, broadcasts, and no-code automations on the

@@ -34,6 +34,7 @@ export interface NotifiableMessage {
   sender_type: SenderType;
   content_type: ContentType;
   content_text?: string | null;
+  is_historical?: boolean;
 }
 
 export interface ShouldNotifyOptions {
@@ -64,7 +65,7 @@ export function shouldNotifyForMessage(
   msg: NotifiableMessage,
   opts: ShouldNotifyOptions,
 ): boolean {
-  if (msg.sender_type !== "customer") return false;
+  if (msg.sender_type !== "customer" || msg.is_historical) return false;
 
   const now = opts.now ?? Date.now();
   for (const [id, at] of opts.seen) {

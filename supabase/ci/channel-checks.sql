@@ -16,7 +16,12 @@ DECLARE
   contact_b uuid;
   legacy_thread uuid;
   website_channel uuid;
+  social_channel uuid;
   widget_thread uuid;
+  history_message jsonb := jsonb_build_array(jsonb_build_object(
+    'id', 'history:' || repeat('a', 64) || ':1',
+    'sender', 'customer', 'text', 'archived text', 'timestamp', now() - interval '1 hour'
+  ));
 BEGIN
   SELECT id INTO STRICT tenant_a FROM public.accounts WHERE owner_user_id = owner_a;
   SELECT id INTO STRICT tenant_b FROM public.accounts WHERE owner_user_id = owner_b;
@@ -30,6 +35,28 @@ BEGIN
   IF (SELECT channel_id FROM public.conversations WHERE id = legacy_thread) IS DISTINCT FROM primary_channel THEN
     RAISE EXCEPTION 'Pending conversation did not bind to primary channel';
   END IF;
+  IF public.import_whatsapp_history(tenant_a, legacy_thread, history_message, true) <> 1 THEN
+    RAISE EXCEPTION 'The WhatsApp history preview did not find the new message';
+  END IF;
+  IF public.import_whatsapp_history(tenant_a, legacy_thread, history_message) <> 1 THEN
+    RAISE EXCEPTION 'The WhatsApp history import did not store the message';
+  END IF;
+  IF public.import_whatsapp_history(tenant_a, legacy_thread, history_message) <> 0 THEN
+    RAISE EXCEPTION 'The WhatsApp history import is not idempotent';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM public.messages WHERE conversation_id = legacy_thread AND is_historical AND content_text = 'archived text'
+  ) OR EXISTS (
+    SELECT 1 FROM public.conversations WHERE id = legacy_thread
+      AND (last_inbound_at IS NOT NULL OR first_inbound_at IS NOT NULL OR unread_count <> 0)
+  ) THEN
+    RAISE EXCEPTION 'History import changed live session or unread state';
+  END IF;
+  BEGIN
+    PERFORM public.import_whatsapp_history(tenant_b, legacy_thread, history_message);
+    RAISE EXCEPTION 'The history import reached another workspace';
+  EXCEPTION WHEN no_data_found THEN NULL;
+  END;
 
   INSERT INTO public.whatsapp_config(account_id, user_id, phone_number_id, access_token, status, is_primary)
     VALUES (tenant_a, owner_a, '991002', 'test-only', 'connected', false) RETURNING channel_id INTO additional_channel;
@@ -66,6 +93,19 @@ BEGIN
   IF NOT public.receive_channel_text(website_channel, 'visitor-id', 'Visitor', 'event-a', 'hello', now()) THEN
     RAISE EXCEPTION 'First widget event should persist';
   END IF;
+
+  INSERT INTO public.channels(account_id, kind, external_id, name, meta_page_id, connected)
+    VALUES (tenant_a, 'messenger', '730019', 'Meta Page', '730019', true)
+    RETURNING id INTO social_channel;
+  BEGIN
+    INSERT INTO public.channels(account_id, kind, external_id, name, meta_page_id, connected)
+      VALUES (tenant_b, 'messenger', '730019', 'Duplicate Page', '730019', true);
+    RAISE EXCEPTION 'The same Meta asset was routed to two workspaces';
+  EXCEPTION WHEN unique_violation THEN NULL;
+  END;
+  IF NOT public.receive_channel_text(social_channel, '920001', 'Meta visitor', 'messenger:mid', 'hello', now()) THEN
+    RAISE EXCEPTION 'The social text message did not reach its channel';
+  END IF;
   IF public.receive_channel_text(website_channel, 'visitor-id', 'Visitor', 'event-a', 'hello', now()) THEN
     RAISE EXCEPTION 'A replay was treated as a new event';
   END IF;
@@ -85,8 +125,10 @@ BEGIN
     RAISE EXCEPTION 'A tenant can read another tenant’s channel';
   END IF;
   IF has_table_privilege('authenticated', 'public.channel_credentials', 'SELECT') OR
+    has_table_privilege('authenticated', 'public.meta_channel_grants', 'SELECT') OR
     has_column_privilege('authenticated', 'public.whatsapp_config', 'access_token', 'SELECT') OR
     has_column_privilege('authenticated', 'public.whatsapp_config', 'verify_token', 'SELECT') OR
+    has_function_privilege('authenticated', 'public.import_whatsapp_history(uuid,uuid,jsonb,boolean)', 'EXECUTE') OR
     has_function_privilege('authenticated', 'public.receive_channel_text(uuid,text,text,text,text,timestamptz)', 'EXECUTE') THEN
     RAISE EXCEPTION 'Channel credentials or inbound mutation exposed to browser roles';
   END IF;
@@ -101,6 +143,7 @@ DECLARE
   account_a uuid;
   widget_id uuid;
   widget_inbound bigint;
+  archived_inbound bigint;
 BEGIN
   SELECT account_id INTO STRICT account_a FROM public.profiles
     WHERE user_id = '20000000-0000-0000-0000-000000000001';
@@ -110,6 +153,13 @@ BEGIN
   );
   IF widget_inbound <> 1 THEN
     RAISE EXCEPTION 'Report did not include the single deduplicated widget message';
+  END IF;
+  SELECT inbound_messages INTO archived_inbound FROM public.channel_activity_report(
+    account_a, now() - interval '1 day', now() + interval '1 day',
+    (SELECT id FROM public.channels WHERE account_id = account_a AND is_primary)
+  );
+  IF archived_inbound IS DISTINCT FROM 0 THEN
+    RAISE EXCEPTION 'History import was counted as live inbound traffic';
   END IF;
 END $$;
 RESET ROLE;

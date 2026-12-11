@@ -292,12 +292,17 @@ export function ChannelManager({
                   ? 'Connected'
                   : 'Disconnected';
             const details = health[channel.id];
-            const kind =
-              channel.kind === 'website_chat'
-                ? 'Website chat'
-                : channel.kind === 'telegram'
-                  ? 'Telegram'
-                  : 'WhatsApp';
+            const labels: Record<string, string> = {
+              whatsapp: 'WhatsApp',
+              telegram: 'Telegram',
+              website_chat: 'Website chat',
+              messenger: 'Messenger',
+              instagram: 'Instagram',
+              email: 'Email',
+            };
+            const kind = labels[channel.kind] ?? channel.kind;
+            const meta =
+              channel.kind === 'messenger' || channel.kind === 'instagram';
             const Icon =
               channel.kind === 'website_chat'
                 ? Globe
@@ -352,7 +357,19 @@ export function ChannelManager({
                           {busy === channel.id ? 'Checking…' : 'Check health'}
                         </Button>
                       )}
-                      {channel.is_primary ? (
+                      {meta ? (
+                        <form action="/api/channels/meta/oauth">
+                          <Button
+                            type="submit"
+                            name="kind"
+                            value={channel.kind}
+                            size="sm"
+                            variant="ghost"
+                          >
+                            Reconnect
+                          </Button>
+                        </form>
+                      ) : channel.is_primary ? (
                         <Link
                           href="/settings?tab=whatsapp"
                           className="px-2 py-1 text-sm font-medium hover:underline"

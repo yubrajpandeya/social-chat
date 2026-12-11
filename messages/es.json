@@ -448,6 +448,7 @@
       "uploadFailed": "Falló la carga."
     },
     "bubble": {
+      "imported": "Importado",
       "photo": "Foto",
       "video": "Video",
       "audio": "Audio",

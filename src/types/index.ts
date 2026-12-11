@@ -244,6 +244,7 @@ export type ContentType =
 export type MessageStatus = 'sending' | 'sent' | 'delivered' | 'read' | 'failed';
 
 export interface Message {
+  is_historical?: boolean;
   id: string;
   conversation_id: string;
   sender_type: SenderType;

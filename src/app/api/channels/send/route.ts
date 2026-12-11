@@ -8,6 +8,7 @@ import {
 } from '@/lib/rate-limit';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { telegramRequest } from '@/lib/channels/telegram';
+import { isSocialKind, sendSocialText, socialReplyWindowOpen } from '@/lib/channels/meta-social';
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 
@@ -39,7 +40,7 @@ export async function POST(request: Request) {
     const { data: conversation, error: lookupError } = await supabase
       .from('conversations')
       .select(
-        'channel_id, channel:channels!inner(kind, connected), contact:contacts!inner(channel_id, channel_recipient_id)'
+        'channel_id, last_inbound_at, channel:channels!inner(kind, connected, meta_page_id), contact:contacts!inner(channel_id, channel_recipient_id)'
       )
       .eq('account_id', accountId)
       .eq('id', conversationId)
@@ -61,12 +62,15 @@ export async function POST(request: Request) {
       !conversation.channel_id ||
       contact?.channel_id !== conversation.channel_id ||
       !contact.channel_recipient_id ||
-      !['telegram', 'website_chat'].includes(channel.kind)
+      !['telegram', 'website_chat', 'messenger', 'instagram'].includes(channel.kind)
     ) {
       return NextResponse.json(
         { error: 'This channel cannot send text right now.' },
         { status: 409 }
       );
+    }
+    if (isSocialKind(channel.kind) && (!socialReplyWindowOpen(conversation.last_inbound_at) || text.length > 1000)) {
+      return NextResponse.json({ error: 'Meta replies require an active 24-hour window and text up to 1,000 characters.' }, { status: 400 });
     }
 
     let telegramReply: number | undefined;
@@ -89,7 +93,7 @@ export async function POST(request: Request) {
 
     const db = supabaseAdmin();
     let externalId = null;
-    if (channel.kind === 'telegram') {
+    if (channel.kind !== 'website_chat') {
       const { data: credential, error } = await db
         .from('channel_credentials')
         .select('access_token')
@@ -97,25 +101,23 @@ export async function POST(request: Request) {
         .maybeSingle();
       if (error || !credential) return toErrorResponse(error);
       try {
-        const message = await telegramRequest<{ message_id: number }>(
-          decrypt(credential.access_token),
-          'sendMessage',
-          {
-            chat_id: contact.channel_recipient_id,
-            text,
-            ...(telegramReply === undefined
-              ? {}
-              : { reply_parameters: { message_id: telegramReply } }),
-          }
-        );
-        if (!Number.isSafeInteger(message.message_id) || message.message_id < 1)
-          throw new Error();
-        externalId = `telegram:${message.message_id}`;
+        const token = decrypt(credential.access_token);
+        if (isSocialKind(channel.kind)) {
+          const id = await sendSocialText({ pageId: channel.meta_page_id, token, recipient: contact.channel_recipient_id, text });
+          externalId = `${channel.kind}:${id}`;
+        } else {
+          const message = await telegramRequest<{ message_id: number }>(token, 'sendMessage', {
+            chat_id: contact.channel_recipient_id, text,
+            ...(telegramReply === undefined ? {} : { reply_parameters: { message_id: telegramReply } }),
+          });
+          if (!Number.isSafeInteger(message.message_id) || message.message_id < 1) throw new Error();
+          externalId = `telegram:${message.message_id}`;
+        }
       } catch {
         return NextResponse.json(
           {
             error:
-              'Telegram did not confirm the send. Check the recipient and bot connection.',
+              'The message provider did not confirm the send. Check the channel connection.',
           },
           { status: 502 }
         );
@@ -143,7 +145,7 @@ export async function POST(request: Request) {
       return NextResponse.json(
         {
           error: externalId
-            ? 'Telegram accepted the message, but the inbox could not save it.'
+            ? 'The provider accepted the message, but the inbox could not save it.'
             : 'Could not save the message.',
         },
         { status: 500 }

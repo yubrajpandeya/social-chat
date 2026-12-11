@@ -114,6 +114,7 @@ interface MessageComposerProps {
   sessionExpired: boolean;
   textOnly?: boolean;
   templatesAvailable?: boolean;
+  textLimit?: number;
   onSend: (text: string, replyToId?: string) => void;
   onSendMedia: (payload: SendMediaPayload) => void;
   onSendInteractive: (payload: InteractiveMessagePayload, replyToId?: string) => void;
@@ -138,6 +139,7 @@ export function MessageComposer({
   sessionExpired,
   textOnly = false,
   templatesAvailable = true,
+  textLimit,
   onSend,
   onSendMedia,
   onSendInteractive,
@@ -753,7 +755,7 @@ export function MessageComposer({
           </div>
 
           <textarea
-            maxLength={textOnly ? 4096 : undefined}
+            maxLength={textLimit ?? (textOnly ? 4096 : undefined)}
             ref={textareaRef}
             value={text}
             onChange={handleChange}

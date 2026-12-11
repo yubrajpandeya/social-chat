@@ -448,6 +448,7 @@
       "uploadFailed": "업로드에 실패했습니다."
     },
     "bubble": {
+      "imported": "가져온 메시지",
       "photo": "사진",
       "video": "동영상",
       "audio": "오디오",

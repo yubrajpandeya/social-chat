@@ -56,7 +56,7 @@ export async function POST(request: Request) {
     // Resolve target message + its conversation; verify ownership.
     const { data: targetMessage, error: msgError } = await supabase
       .from('messages')
-      .select('id, message_id, conversation_id')
+      .select('id, message_id, conversation_id, is_historical')
       .eq('id', message_id)
       .maybeSingle();
 
@@ -64,7 +64,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: t('react.messageNotFound') }, { status: 404 });
     }
 
-    if (!targetMessage.message_id) {
+    if (!targetMessage.message_id || targetMessage.is_historical) {
       // No Meta ID yet — usually a sending/failed agent message. We can't
       // tell Meta to react to a message it never received.
       return NextResponse.json(

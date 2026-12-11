@@ -33,7 +33,7 @@ export async function POST(
         { status: 503 }
       );
     if (
-      !credentials ||
+      !credentials?.webhook_secret ||
       !matchesTelegramWebhookSecret(token, decrypt(credentials.webhook_secret))
     ) {
       return NextResponse.json({ error: 'Invalid webhook.' }, { status: 403 });

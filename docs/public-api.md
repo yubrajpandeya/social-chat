@@ -425,3 +425,23 @@ broadcasts, and outbound webhooks — the full scope of
 [#245](https://github.com/ArnasDon/wacrm/issues/245). Future ideas
 (deals/pipelines, templates, flows, a delivery queue for webhooks) are
 not yet scheduled.
+## Dashboard and provider routes
+
+The public v1 API uses its existing API-key scopes. The channel dashboard routes use a signed-in workspace session.
+
+| Route | Access and behavior |
+| --- | --- |
+| `POST /api/whatsapp/config?additional=1` | Admin. Verifies and saves an additional Meta phone number. Accepts `channel_name`, `phone_number_id`, `waba_id`, `access_token` and optional `pin`. |
+| `GET /api/channels/:id` | Admin. Returns a WhatsApp channel's live phone health and recorded registration details. |
+| `PATCH /api/channels/:id` | Admin. Sets `enabled` on an additional WhatsApp number. |
+| `POST /api/channels/telegram` | Admin. Verifies a Telegram bot and registers its webhook. Accepts `name` and `token`. |
+| `POST /api/channels/website` | Admin. Creates a website chat channel from `name` and an HTTPS `origin`. |
+| `POST /api/channels/send` | Agent. Sends text to an existing Telegram, website, Messenger or Instagram conversation. Accepts `conversation_id`, `content_text` and optional `reply_to_message_id`. |
+| `GET /api/channels/meta/oauth` and `GET /api/channels/meta/oauth/callback` | Admin. Starts and completes Facebook authorization with an expiring state cookie tied to the workspace and signed-in user. |
+| `GET /api/channels/meta` and `POST /api/channels/meta` | Admin. Lists and connects eligible assets from the short-lived authorization session. |
+| `GET /api/channels/meta/webhook` and `POST /api/channels/meta/webhook` | Meta callback with token verification and signed inbound text. |
+| `POST /api/whatsapp/history` | Admin. Imports a one-to-one WhatsApp text export into an existing WhatsApp conversation. Accepts `conversationId`, `source`, `order`, `offset` and `businessSender`. Returns imported, duplicate and skipped counts. |
+| `POST /api/reports` | Workspace member. Loads activity by channel for inclusive UTC dates `from` and `through`. Supports optional `channelId` and `agentId`. |
+| `GET /api/integrations/whmcs/contacts/:id` | Agent in the configured workspace. Looks up the saved contact email and returns selected WHMCS fields. |
+| `POST /api/channels/telegram/webhook/:id` | Telegram callback authenticated by its per-channel secret header. |
+| `OPTIONS` and `POST /api/channels/website/:id` | Website chat endpoint scoped to the configured origin and a visitor session. Accepts `history` and `send` actions. |

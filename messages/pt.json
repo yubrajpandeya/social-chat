@@ -448,6 +448,7 @@
       "uploadFailed": "Falha ao enviar o arquivo."
     },
     "bubble": {
+      "imported": "Importado",
       "photo": "Foto",
       "video": "Vídeo",
       "audio": "Áudio",

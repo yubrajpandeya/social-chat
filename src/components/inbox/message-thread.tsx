@@ -41,6 +41,7 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { MessageBubble } from "./message-bubble";
 import { MessageActions } from "./message-actions";
+import { WhatsAppHistoryImport } from "./whatsapp-history-import";
 import { MediaLightbox } from "./media-lightbox";
 import { collectMediaGallery } from "@/lib/media/gallery";
 import {
@@ -194,8 +195,10 @@ export function MessageThread({
   const tQuote = useTranslations("Inbox.replyQuote");
   const isWhatsApp = !conversation?.channel || conversation.channel.kind === "whatsapp";
   const canSendTemplates = isWhatsApp && conversation?.channel?.is_primary !== false;
+  const isMetaSocial = conversation?.channel?.kind === "messenger" || conversation?.channel?.kind === "instagram";
+  const hasReplyWindow = isWhatsApp || isMetaSocial;
 
-  const { user } = useAuth();
+  const { user, accountRole } = useAuth();
   const { getPresence, getRow, now } = usePresence();
   const [loading, setLoading] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -301,7 +304,7 @@ export function MessageThread({
     // Find last customer message
     const lastCustomerMsg = [...messages]
       .reverse()
-      .find((m) => m.sender_type === "customer");
+      .find((m) => m.sender_type === "customer" && !m.is_historical);
 
     if (!lastCustomerMsg) return { expired: true, remaining: tTimer("noCustomerMessages") };
 
@@ -1040,7 +1043,7 @@ export function MessageThread({
           </div>
           {/* Session timer badge — hidden on the narrowest phones so
               the name + back arrow keep their room. */}
-          {isWhatsApp && <Badge
+          {hasReplyWindow && <Badge
             variant="outline"
             className={cn(
               "ml-1 hidden gap-1 border-border text-[10px] sm:inline-flex sm:ml-2",
@@ -1053,6 +1056,14 @@ export function MessageThread({
         </div>
 
         <div className="flex items-center gap-2">
+          {conversation.channel?.kind === "whatsapp" && (accountRole === "admin" || accountRole === "owner") && (
+            <WhatsAppHistoryImport
+              key={conversation.id}
+              conversationId={conversation.id}
+              contactName={displayName}
+              onImported={onRefresh}
+            />
+          )}
           {/* Contact-panel toggle — desktop only. The contact sidebar
               eats a chunk of horizontal width that crowds the thread on
               smaller laptops; this lets agents reclaim it when they just
@@ -1256,7 +1267,7 @@ export function MessageThread({
                         key={msg.id}
                         message={msg}
                         onReply={() => handleStartReply(msg)}
-                        onReact={isWhatsApp ? (emoji) => {
+                        onReact={isWhatsApp && !msg.is_historical ? (emoji) => {
                           if (emoji) void postReaction(msg.id, emoji);
                         } : undefined}
                       >
@@ -1301,8 +1312,9 @@ export function MessageThread({
       {/* Composer */}
       <MessageComposer
         conversationId={conversation.id}
-        sessionExpired={isWhatsApp && sessionInfo.expired}
+        sessionExpired={hasReplyWindow && sessionInfo.expired}
         textOnly={!isWhatsApp}
+        textLimit={isMetaSocial ? 1000 : undefined}
         templatesAvailable={canSendTemplates}
         onSend={handleSend}
         onSendMedia={handleSendMedia}

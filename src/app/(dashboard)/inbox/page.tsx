@@ -243,6 +243,7 @@ function InboxPageInner() {
       const newMsg = event.new;
 
       if (event.eventType === "INSERT") {
+        if (newMsg.is_historical) return;
         // Add to messages if it belongs to active conversation
         if (
           activeConversation &&

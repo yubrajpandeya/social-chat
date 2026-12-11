@@ -96,7 +96,7 @@ export async function POST(request: Request) {
       .select('webhook_secret')
       .eq('channel_id', channel.id)
       .single();
-    if (secretError || !secret) return toErrorResponse(secretError);
+    if (secretError || !secret?.webhook_secret) return toErrorResponse(secretError);
     const url = new URL(
       `/api/channels/telegram/webhook/${channel.id}`,
       publicUrl.origin

@@ -300,7 +300,7 @@ export async function sendMessageToConversation(
   if (replyToMessageId) {
     const { data: parent, error: parentError } = await db
       .from('messages')
-      .select('message_id, conversation_id')
+      .select('message_id, conversation_id, is_historical')
       .eq('id', replyToMessageId)
       .eq('conversation_id', conversationId)
       .maybeSingle();
@@ -312,7 +312,7 @@ export async function sendMessageToConversation(
         400
       );
     }
-    if (!parent.message_id) {
+    if (!parent.message_id || parent.is_historical) {
       console.warn(
         '[send-message] reply target has no Meta message_id; sending without context'
       );
