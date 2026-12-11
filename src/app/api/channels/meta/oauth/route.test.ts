@@ -6,8 +6,8 @@ vi.mock('@/lib/auth/account', () => ({
   toErrorResponse: () => new Response(null, { status: 500 }),
 }));
 
-function request() {
-  return new Request('http://localhost:3000/api/channels/meta/oauth?kind=messenger', {
+function request(query = 'kind=messenger') {
+  return new Request(`http://localhost:3000/api/channels/meta/oauth?${query}`, {
     headers: {
       'X-Forwarded-Host': 'untrusted.example',
       'X-Forwarded-Proto': 'https',
@@ -64,6 +64,13 @@ describe('Meta OAuth behind a reverse proxy', () => {
     expect(location.searchParams.get('redirect_uri')).toBe(
       'https://chat.bisup.com/api/channels/meta/oauth/callback'
     );
+    expect(response.headers.get('set-cookie')).toContain('bisup_meta_oauth=');
+  });
+
+  it('starts an explicit reauthorization when requested from Channels', async () => {
+    const response = await GET(request('kind=instagram&rerequest=1'));
+    const location = new URL(response.headers.get('location')!);
+    expect(location.searchParams.get('auth_type')).toBe('rerequest');
     expect(response.headers.get('set-cookie')).toContain('bisup_meta_oauth=');
   });
 });

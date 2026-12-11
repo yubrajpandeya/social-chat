@@ -29,7 +29,8 @@ export async function GET(request: Request) {
           'Cache-Control': 'no-store',
         },
       });
-    const kind = new URL(request.url).searchParams.get('kind');
+    const query = new URL(request.url).searchParams;
+    const kind = query.get('kind');
     if (!isSocialKind(kind))
       return NextResponse.json(
         { error: 'Choose Messenger or Instagram.' },
@@ -38,7 +39,7 @@ export async function GET(request: Request) {
 
     const state = randomBytes(32).toString('base64url');
     const response = NextResponse.redirect(
-      socialLoginUrl(settings, kind, state)
+      socialLoginUrl(settings, kind, state, query.get('rerequest') === '1')
     );
     response.cookies.set(
       SOCIAL_OAUTH_COOKIE,

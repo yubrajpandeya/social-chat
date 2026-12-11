@@ -60,13 +60,15 @@ export async function GET(request: NextRequest) {
     }
     if (!code || code.length > 4096) return finish({ meta_error: 'denied' });
 
-    let assets;
+    let discovery;
     try {
-      assets = await eligibleSocialAssets(settings, grant.kind, code);
+      discovery = await eligibleSocialAssets(settings, grant.kind, code);
     } catch {
       return finish({ meta_error: 'provider' });
     }
-    if (assets.length === 0) return finish({ meta_error: 'no_assets' });
+    const { assets, issue } = discovery;
+    const feedback = issue ? { meta_error: issue, meta_kind: grant.kind } : null;
+    if (assets.length === 0) return finish(feedback ?? { meta_error: 'no_assets' });
     const db = supabaseAdmin();
     const { error: pruneError } = await db
       .from('meta_channel_grants')
@@ -85,7 +87,7 @@ export async function GET(request: NextRequest) {
       .select('id')
       .single();
     if (error || !data) return finish({ meta_error: 'provider' });
-    return finish({ meta_session: data.id });
+    return finish({ meta_session: data.id, ...feedback });
   } catch (error) {
     return toErrorResponse(error);
   }

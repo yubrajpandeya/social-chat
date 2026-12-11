@@ -6,9 +6,35 @@ export interface SocialAsset {
   accessToken: string;
 }
 
+export type SocialDiscoveryIssue =
+  | 'business_permission'
+  | 'permissions'
+  | 'page_access'
+  | 'instagram_linkage'
+  | 'instagram_access';
+
+interface SocialDiscovery {
+  assets: SocialAsset[];
+  issue?: SocialDiscoveryIssue;
+}
+
 export const SOCIAL_OAUTH_COOKIE = 'bisup_meta_oauth';
 export const SOCIAL_OAUTH_PATH = '/api/channels/meta/oauth';
 const defaultVersion = 'v27.0';
+const businessPermission = 'business_management';
+const pagePermissions = [
+  'pages_show_list',
+  'pages_manage_metadata',
+  'pages_messaging',
+  'pages_read_engagement',
+];
+const instagramPermissions = ['instagram_basic', 'instagram_manage_messages'];
+
+function requiredPermissions(kind: SocialKind) {
+  return kind === 'instagram'
+    ? [...pagePermissions, ...instagramPermissions]
+    : pagePermissions;
+}
 
 export function isSocialKind(value: unknown): value is SocialKind {
   return value === 'messenger' || value === 'instagram';
@@ -63,21 +89,13 @@ export function socialOAuthSettings() {
 export function socialLoginUrl(
   settings: NonNullable<ReturnType<typeof socialOAuthSettings>>,
   kind: SocialKind,
-  state: string
+  state: string,
+  rerequest = false
 ) {
-  const scopes = [
-    'pages_show_list',
-    'pages_manage_metadata',
-    'pages_messaging',
-    'pages_read_engagement',
-  ];
-  if (kind === 'instagram')
-    scopes.push('instagram_basic', 'instagram_manage_messages');
   const url = new URL(`https://www.facebook.com/${metaVersion()}/dialog/oauth`);
   url.search = new URLSearchParams({
     client_id: settings.appId,
     redirect_uri: settings.redirectUri,
-    scope: scopes.join(','),
     response_type: 'code',
     state,
   }).toString();
@@ -85,8 +103,23 @@ export function socialLoginUrl(
     kind === 'instagram'
       ? process.env.META_INSTAGRAM_LOGIN_CONFIG_ID
       : process.env.META_MESSENGER_LOGIN_CONFIG_ID;
-  if (numericId(configId)) url.searchParams.set('config_id', configId);
+  if (numericId(configId)) {
+    url.searchParams.set('config_id', configId);
+    url.searchParams.set('override_default_response_type', 'true');
+  } else {
+    url.searchParams.set(
+      'scope',
+      [...requiredPermissions(kind), businessPermission].join(',')
+    );
+  }
+  if (rerequest) url.searchParams.set('auth_type', 'rerequest');
   return url;
+}
+
+class MetaGraphError extends Error {
+  constructor(readonly code?: number) {
+    super('Meta rejected the request or could not be reached.');
+  }
 }
 
 async function graph<T>(
@@ -95,16 +128,20 @@ async function graph<T>(
     query = {},
     token,
     body,
+    signal = AbortSignal.timeout(8_000),
   }: {
     query?: Record<string, string>;
     token?: string;
     body?: Record<string, unknown>;
+    signal?: AbortSignal;
   } = {}
 ): Promise<T> {
   const url = new URL(`https://graph.facebook.com/${metaVersion()}/${path}`);
   url.search = new URLSearchParams(query).toString();
+  let result: Response;
+  let value;
   try {
-    const result = await fetch(url, {
+    result = await fetch(url, {
       method: body ? 'POST' : 'GET',
       headers: {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -113,13 +150,75 @@ async function graph<T>(
       ...(body ? { body: JSON.stringify(body) } : {}),
       cache: 'no-store',
       redirect: 'error',
-      signal: AbortSignal.timeout(8_000),
+      signal,
     });
-    const value = await result.json();
-    if (!result.ok || !value || value.error) throw new Error();
-    return value as T;
+    value = await result.json();
   } catch {
-    throw new Error('Meta rejected the request or could not be reached.');
+    throw new MetaGraphError();
+  }
+  if (!result.ok || !value || value.error)
+    throw new MetaGraphError(
+      typeof value?.error?.code === 'number' ? value.error.code : undefined
+    );
+  return value as T;
+}
+
+type Page = {
+  id?: string;
+  name?: string;
+  access_token?: string;
+  instagram_business_account?: { id?: string; username?: string };
+};
+
+type TokenGrant = {
+  app_id?: string;
+  is_valid?: boolean;
+  scopes?: string[];
+  granular_scopes?: { scope: string; target_ids?: (string | number)[] | null }[];
+};
+
+function granularTargets(grant: TokenGrant) {
+  const targets = new Map<string, Set<string>>();
+  for (const { scope, target_ids } of grant.granular_scopes ?? []) {
+    if (!Array.isArray(target_ids)) continue;
+    const allowed = targets.get(scope) ?? new Set<string>();
+    for (const target of target_ids) {
+      if (numericId(target)) allowed.add(target);
+      else if (Number.isSafeInteger(target) && numericId(String(target)))
+        allowed.add(String(target));
+    }
+    targets.set(scope, allowed);
+  }
+  return targets;
+}
+
+function allowsAsset(
+  targets: Map<string, Set<string>>,
+  scopes: string[],
+  id: string
+) {
+  return scopes.every((scope) => targets.get(scope)?.has(id) ?? true);
+}
+
+function hasPageToken(page: Page): page is Page & { access_token: string } {
+  return typeof page.access_token === 'string' && page.access_token.trim().length > 0;
+}
+
+async function loadGrantedPage(
+  id: string,
+  token: string,
+  fields: string,
+  signal: AbortSignal
+) {
+  try {
+    const page = await graph<Page>(id, { token, query: { fields }, signal });
+    return page.id === id ? page : null;
+  } catch (error) {
+    const code = error instanceof MetaGraphError ? error.code : undefined;
+    if (code !== undefined &&
+      (code === 10 || code === 100 || (code >= 200 && code <= 299)))
+      return null;
+    throw error;
   }
 }
 
@@ -127,7 +226,7 @@ export async function eligibleSocialAssets(
   settings: NonNullable<ReturnType<typeof socialOAuthSettings>>,
   kind: SocialKind,
   code: string
-): Promise<SocialAsset[]> {
+): Promise<SocialDiscovery> {
   const { appId, appSecret, redirectUri } = settings;
   const short = await graph<{ access_token?: string }>('oauth/access_token', {
     query: {
@@ -150,12 +249,19 @@ export async function eligibleSocialAssets(
   if (!long.access_token)
     throw new Error('Meta did not extend the user access token.');
 
-  type Page = {
-    id?: string;
-    name?: string;
-    access_token?: string;
-    instagram_business_account?: { id?: string; username?: string };
-  };
+  const token = long.access_token;
+  const { data: grant } = await graph<{ data?: TokenGrant }>('debug_token', {
+    token: `${appId}|${appSecret}`,
+    query: { input_token: token },
+  });
+  if (grant?.is_valid !== true || grant.app_id !== appId)
+    throw new Error('Meta did not return a valid grant for this app.');
+  const scopes = new Set(grant.scopes);
+  if (!requiredPermissions(kind).every((permission) => scopes.has(permission)))
+    return { assets: [], issue: 'permissions' };
+
+  const hasBusinessPermission = scopes.has(businessPermission);
+  const targets = granularTargets(grant);
   type PageList = {
     data?: Page[];
     paging?: { next?: string; cursors?: { after?: string } };
@@ -164,38 +270,80 @@ export async function eligibleSocialAssets(
     kind === 'instagram'
       ? 'id,name,access_token,instagram_business_account{id,username}'
       : 'id,name,access_token';
-  const assets: SocialAsset[] = [];
+  const pagesById = new Map<string, Page>();
   let after: string | undefined;
   for (let batch = 0; batch < 10; batch++) {
     const pages: PageList = await graph('me/accounts', {
-      token: long.access_token,
+      token,
       query: { fields, limit: '50', ...(after ? { after } : {}) },
     });
     for (const page of pages.data ?? []) {
-      const externalId =
-        kind === 'instagram' ? page.instagram_business_account?.id : page.id;
-      if (
-        !numericId(page.id) ||
-        !numericId(externalId) ||
-        typeof page.access_token !== 'string'
-      )
-        continue;
-      const name =
-        kind === 'instagram'
-          ? page.instagram_business_account?.username || page.name
-          : page.name;
-      assets.push({
-        externalId,
-        pageId: page.id,
-        name: (name || externalId).slice(0, 100),
-        accessToken: page.access_token,
-      });
+      if (numericId(page.id) && allowsAsset(targets, pagePermissions, page.id))
+        pagesById.set(page.id, page);
     }
     const next = pages.paging?.next && pages.paging.cursors?.after;
     if (!next || next === after) break;
     after = next;
   }
-  return assets;
+
+  let lookupFailed = false;
+  if (hasBusinessPermission) {
+    // A direct Page lookup is limited to IDs explicitly granted under
+    // pages_show_list and still uses the current user's access token.
+    const lookupIds = [...(targets.get('pages_show_list') ?? [])]
+      .filter((id) => {
+        const page = pagesById.get(id);
+        return allowsAsset(targets, pagePermissions, id) &&
+          (!page || !hasPageToken(page) ||
+            (kind === 'instagram' && !numericId(page.instagram_business_account?.id)));
+      })
+      .slice(0, 50);
+    const signal = AbortSignal.timeout(8_000);
+    for (let offset = 0; offset < lookupIds.length && !signal.aborted; offset += 5) {
+      const results = await Promise.allSettled(
+        lookupIds.slice(offset, offset + 5)
+          .map((id) => loadGrantedPage(id, token, fields, signal))
+      );
+      for (const result of results) {
+        if (result.status === 'rejected') lookupFailed = true;
+        else {
+          const page = result.value;
+          if (page && numericId(page.id) && hasPageToken(page))
+            pagesById.set(page.id, page);
+        }
+      }
+    }
+    lookupFailed ||= signal.aborted;
+  }
+
+  const assets = new Map<string, SocialAsset>();
+  let hasAuthorizedPage = false;
+  let hasInstagramLink = false;
+  for (const [pageId, page] of pagesById) {
+    if (!hasPageToken(page)) continue;
+    hasAuthorizedPage = true;
+    const instagram = page.instagram_business_account;
+    const externalId = kind === 'instagram' ? instagram?.id : pageId;
+    if (!numericId(externalId)) continue;
+    if (kind === 'instagram') {
+      hasInstagramLink = true;
+      if (!allowsAsset(targets, instagramPermissions, externalId)) continue;
+    }
+    const name = kind === 'instagram' ? instagram?.username || page.name : page.name;
+    assets.set(externalId, {
+      externalId,
+      pageId,
+      name: (name || externalId).slice(0, 100),
+      accessToken: page.access_token,
+    });
+  }
+
+  if (!hasBusinessPermission)
+    return { assets: [...assets.values()], issue: 'business_permission' };
+  if (assets.size > 0) return { assets: [...assets.values()] };
+  if (lookupFailed) throw new MetaGraphError();
+  if (!hasAuthorizedPage) return { assets: [], issue: 'page_access' };
+  return { assets: [], issue: hasInstagramLink ? 'instagram_access' : 'instagram_linkage' };
 }
 
 export async function subscribeSocialAsset(

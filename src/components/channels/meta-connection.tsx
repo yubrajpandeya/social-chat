@@ -5,9 +5,10 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
+import type { SocialKind } from '@/lib/channels/meta-social';
 
 interface Selection {
-  kind: 'messenger' | 'instagram';
+  kind: SocialKind;
   assets: { id: string; name: string }[];
 }
 
@@ -19,14 +20,26 @@ const errors: Record<string, string> = {
   provider:
     'Meta could not complete authorization. Check the app settings and retry.',
   no_assets: 'Meta returned no eligible Pages or linked professional accounts.',
+  business_permission:
+    'Meta did not grant Business Management access. Reauthorize to find Pages owned by a business portfolio. If Meta does not offer this permission, check App Review and the login configuration.',
+  permissions:
+    'Meta did not grant all the permissions needed to connect this channel. Reauthorize and grant the Page and messaging permissions shown by Meta.',
+  page_access:
+    'Meta granted the app permissions but returned no accessible Page. In Meta Business Suite, check your portfolio role and make sure the Page is assigned to you with messaging access. Select that Page when you reauthorize.',
+  instagram_linkage:
+    'Meta returned a Facebook Page but no linked Instagram professional account. Link the account to the Page in Meta Business Suite and reauthorize.',
+  instagram_access:
+    'The Facebook Page has a linked Instagram account, but the grant does not cover it. Select the Instagram account when you reauthorize.',
 };
 
 export function MetaConnection({
   session,
   errorCode,
+  retryKind,
 }: {
   session?: string;
   errorCode?: string;
+  retryKind?: SocialKind;
 }) {
   const router = useRouter();
   const [selection, setSelection] = useState<Selection | null>(null);
@@ -103,9 +116,22 @@ export function MetaConnection({
         </form>
       </div>
       {(error || authError) && (
-        <p role="alert" className="text-destructive text-sm">
-          {error || authError}
-        </p>
+        <div className="space-y-2 text-sm">
+          <p
+            role={session && !error ? 'status' : 'alert'}
+            className={session && !error ? 'text-muted-foreground' : 'text-destructive'}
+          >
+            {error || authError}
+          </p>
+          {retryKind && authError && !error && (
+            <a
+              className="text-primary font-medium underline underline-offset-4"
+              href={`/api/channels/meta/oauth?kind=${retryKind}&rerequest=1`}
+            >
+              Reauthorize {retryKind === 'instagram' ? 'Instagram' : 'Messenger'}
+            </a>
+          )}
+        </div>
       )}
       {notice && (
         <p role="status" className="text-sm">

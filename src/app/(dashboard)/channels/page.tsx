@@ -8,9 +8,14 @@ import {
 import { canEditSettings } from '@/lib/auth/roles';
 import { ChannelManager } from '@/components/channels/channel-manager';
 import { MetaConnection } from '@/components/channels/meta-connection';
+import { isSocialKind } from '@/lib/channels/meta-social';
 
 export default async function ChannelsPage({ searchParams }: {
-  searchParams: Promise<{ meta_session?: string | string[]; meta_error?: string | string[] }>;
+  searchParams: Promise<{
+    meta_session?: string | string[];
+    meta_error?: string | string[];
+    meta_kind?: string | string[];
+  }>;
 }) {
   const context = await requireRole('viewer').catch((error: unknown) => {
     if (error instanceof UnauthorizedError || error instanceof ForbiddenError)
@@ -40,6 +45,7 @@ export default async function ChannelsPage({ searchParams }: {
   const canManage = canEditSettings(context.role);
   const metaSession = typeof params.meta_session === 'string' ? params.meta_session : undefined;
   const metaError = typeof params.meta_error === 'string' ? params.meta_error : undefined;
+  const metaKind = isSocialKind(params.meta_kind) ? params.meta_kind : undefined;
 
   return (
     <section className="mx-auto max-w-5xl space-y-6">
@@ -57,7 +63,14 @@ export default async function ChannelsPage({ searchParams }: {
           <Cable className="size-4" aria-hidden="true" /> Open inbox
         </Link>
       </header>
-      {canManage && <MetaConnection key={metaSession ?? metaError ?? 'blank'} session={metaSession} errorCode={metaError} />}
+      {canManage && (
+        <MetaConnection
+          key={metaSession ?? metaError ?? 'blank'}
+          session={metaSession}
+          errorCode={metaError}
+          retryKind={metaKind}
+        />
+      )}
       {channels.error || connections.error ? (
         <p
           role="alert"

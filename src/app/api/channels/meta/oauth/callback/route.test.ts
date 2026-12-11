@@ -1,10 +1,12 @@
 import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encrypt } from '@/lib/whatsapp/encryption';
+import type { eligibleSocialAssets } from '@/lib/channels/meta-social';
 
 const calls = vi.hoisted(() => ({
-  exchange: vi.fn(async () => []),
+  exchange: vi.fn<typeof eligibleSocialAssets>(),
   audit: { accountId: 'workspace-a', userId: 'admin-a' },
+  insert: vi.fn(),
 }));
 
 vi.mock('@/lib/auth/account', () => ({
@@ -14,6 +16,14 @@ vi.mock('@/lib/auth/account', () => ({
 vi.mock('@/lib/channels/meta-social', async (original) => ({
   ...(await original<typeof import('@/lib/channels/meta-social')>()),
   eligibleSocialAssets: calls.exchange,
+}));
+vi.mock('@/lib/flows/admin-client', () => ({
+  supabaseAdmin: () => ({
+    from: () => ({
+      delete: () => ({ lt: async () => ({ error: null }) }),
+      insert: calls.insert,
+    }),
+  }),
 }));
 
 import { GET } from './route';
@@ -38,7 +48,9 @@ function request(grant: Record<string, unknown>, expected = state) {
 }
 
 beforeEach(() => {
-  calls.exchange.mockClear();
+  calls.exchange.mockReset();
+  calls.exchange.mockResolvedValue({ assets: [] });
+  calls.insert.mockReset();
   vi.stubEnv('BISUP_PUBLIC_URL', 'https://chat.example.test');
   vi.stubEnv('META_SOCIAL_APP_ID', '12345');
   vi.stubEnv('META_SOCIAL_APP_SECRET', 'test-meta-social-app');
@@ -80,5 +92,32 @@ describe('Meta OAuth callback', () => {
       'https://chat.example.test/channels?meta_error=no_assets'
     );
     expect(response.headers.get('set-cookie')).toContain('Max-Age=0');
+  });
+
+  it('returns a reauthorization reason for the channel without storing a grant', async () => {
+    calls.exchange.mockResolvedValueOnce({ assets: [], issue: 'permissions' });
+    const response = await GET(request({ kind: 'instagram' }));
+    expect(response.headers.get('location')).toBe(
+      'https://chat.example.test/channels?meta_error=permissions&meta_kind=instagram'
+    );
+    expect(calls.insert).not.toHaveBeenCalled();
+  });
+
+  it('stores an authorized personal Page grant for this workspace and shows the missing business permission', async () => {
+    calls.exchange.mockResolvedValueOnce({
+      assets: [{ externalId: '321', pageId: '321', name: 'Personal Page', accessToken: 'fixture-page-token' }],
+      issue: 'business_permission',
+    });
+    calls.insert.mockReturnValueOnce({
+      select: () => ({ single: async () => ({ data: { id: 'grant-1' }, error: null }) }),
+    });
+    const response = await GET(request({}));
+    expect(response.headers.get('location')).toBe(
+      'https://chat.example.test/channels?meta_session=grant-1&meta_error=business_permission&meta_kind=messenger'
+    );
+    expect(calls.insert).toHaveBeenCalledWith({
+      account_id: 'workspace-a', user_id: 'admin-a', kind: 'messenger',
+      encrypted_assets: expect.not.stringContaining('fixture-page-token'),
+    });
   });
 });
