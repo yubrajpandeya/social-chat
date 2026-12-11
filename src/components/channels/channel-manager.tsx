@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { BISUP_WEBSITE } from '@/lib/brand';
 
 interface Channel {
   id: string;
@@ -191,10 +192,13 @@ export function ChannelManager({
                   name="origin"
                   type="url"
                   placeholder="https://example.com"
-                  defaultValue={editingChannel?.external_id ?? ''}
+                  defaultValue={editingChannel?.external_id ?? BISUP_WEBSITE}
                   readOnly={!!editingChannel}
                   required
                 />
+                <p className="text-muted-foreground text-xs">
+                  A widget configured for bisup.com or www.bisup.com works on both HTTPS addresses.
+                </p>
               </div>
             ) : editingTelegram ? (
               <div className="space-y-2">

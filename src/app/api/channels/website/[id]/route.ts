@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { NextResponse } from 'next/server';
+import { matchesWidgetOrigin } from '@/lib/brand';
 import { supabaseAdmin } from '@/lib/flows/admin-client';
 import { checkRateLimit, getClientIp } from '@/lib/rate-limit';
 import { readCappedBody } from '@/lib/whatsapp/webhook-body';
@@ -19,7 +20,7 @@ async function resolveOrigin(request: Request, context: WidgetContext) {
     .eq('kind', 'website_chat')
     .eq('connected', true)
     .maybeSingle();
-  if (error || !data || data.website_origin !== origin) return null;
+  if (error || !data || !matchesWidgetOrigin(data.website_origin, origin)) return null;
   return {
     db,
     channel: data,

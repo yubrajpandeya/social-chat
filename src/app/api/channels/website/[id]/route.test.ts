@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 
 const { rpc } = vi.hoisted(() => ({
@@ -6,6 +6,7 @@ const { rpc } = vi.hoisted(() => ({
 }));
 const id = 'c7777777-2222-4222-8222-222222222222';
 const origin = 'https://shop.example.test';
+let configuredOrigin = origin;
 const session = 'a'.repeat(64);
 
 vi.mock('@/lib/flows/admin-client', () => ({
@@ -18,7 +19,7 @@ vi.mock('@/lib/flows/admin-client', () => ({
         maybeSingle: async () => ({
           data: {
             id,
-            website_origin: origin,
+            website_origin: configuredOrigin,
             account_id: 'account-1',
             name: 'Support',
           },
@@ -43,6 +44,11 @@ function request(requestOrigin: string, payload: Record<string, unknown>) {
 }
 
 describe('public website chat endpoint', () => {
+  beforeEach(() => {
+    configuredOrigin = origin;
+    rpc.mockClear();
+  });
+
   it('rejects another website origin without invoking inbox mutations', async () => {
     const response = await POST(
       request('https://other.example.test', { action: 'send', session }),
@@ -63,6 +69,45 @@ describe('public website chat endpoint', () => {
     );
     expect(response.status).toBe(204);
     expect(response.headers.get('access-control-allow-origin')).toBe(origin);
+  });
+
+  it.each([
+    ['https://bisup.com', 'https://www.bisup.com'],
+    ['https://www.bisup.com', 'https://bisup.com'],
+  ])('allows the official Bisup alias when configured for %s', async (configured, alias) => {
+    configuredOrigin = configured;
+    const preflight = await OPTIONS(
+      new Request('https://chat.example.test', {
+        method: 'OPTIONS',
+        headers: { Origin: alias },
+      }),
+      context
+    );
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get('access-control-allow-origin')).toBe(alias);
+    expect(preflight.headers.get('vary')).toBe('Origin');
+
+    const response = await POST(
+      request(alias, { action: 'send', session, id, text: 'Namaste' }),
+      context
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('access-control-allow-origin')).toBe(alias);
+    expect(rpc).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [origin, 'https://bisup.com'],
+    ['https://bisup.com', 'http://bisup.com'],
+    ['https://bisup.com', 'https://bisup.com:8443'],
+    ['https://bisup.com', 'https://bisup.com.example.test'],
+    ['https://bisup.com', 'https://my.bisup.com'],
+  ])('rejects %s receiving requests from %s', async (configured, other) => {
+    configuredOrigin = configured;
+    const response = await POST(request(other, { action: 'send', session }), context);
+    expect(response.status).toBe(403);
+    expect(response.headers.get('access-control-allow-origin')).toBeNull();
+    expect(rpc).not.toHaveBeenCalled();
   });
 
   it('uses the hash of the widget and visitor session as the recipient', async () => {

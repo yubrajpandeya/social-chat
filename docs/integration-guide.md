@@ -24,13 +24,13 @@ Set `BISUP_PUBLIC_URL` to the app's public HTTPS origin. Create a bot with BotFa
 
 ## Website chat
 
-Open **Channels → Add website chat**, enter the exact HTTPS origin where the widget will run, and copy the installation script. Use one widget per website origin in the workspace. Paste it into the site's page template.
+Open **Channels → Add website chat**, enter the HTTPS origin where the widget will run, and copy the installation script. A widget configured for either `https://bisup.com` or `https://www.bisup.com` accepts both addresses. Other websites use their exact configured origin. Paste the script into the site's page template.
 
 ```html
 <script src="https://chat.bisup.com/widget.js" data-widget-id="WORKSPACE_WIDGET_ID" async></script>
 ```
 
-Configure the site's Content Security Policy to permit the script and API connections to the Bisup Chat origin and the widget's inline stylesheet. Guest history is tied to the browser session and the widget shows the latest 50 messages. Guest replies refresh while the chat is open.
+Configure the site's Content Security Policy to permit the script, logo image, and API connections to the Bisup Chat origin and the widget's inline stylesheet. Guest history is tied to each website origin and browser session. The widget shows the latest 50 messages and refreshes replies while the chat is open.
 
 ## Sipalu One
 

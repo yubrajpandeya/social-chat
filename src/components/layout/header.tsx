@@ -44,6 +44,8 @@ interface HeaderProps {
 }
 
 import { useTranslations } from "next-intl";
+import Image from "next/image";
+import { BISUP_MARK } from "@/lib/brand";
 
 export function Header({ onOpenSidebar }: HeaderProps) {
   const t = useTranslations("Header");
@@ -68,6 +70,14 @@ export function Header({ onOpenSidebar }: HeaderProps) {
         >
           <Menu className="h-5 w-5" />
         </button>
+        <Image
+          src={BISUP_MARK}
+          width={24}
+          height={24}
+          alt=""
+          className="shrink-0 lg:hidden"
+          unoptimized
+        />
         <h1 className="truncate text-base font-semibold text-foreground sm:text-lg">
           {t(titleKey as string)}
         </h1>

@@ -65,18 +65,16 @@
  * THEMING — two orthogonal dimensions
  *
  *   1. MODE   (light / dark)  → neutral surfaces. Selected with
- *      `document.documentElement.dataset.mode`. Defaults to dark.
- *   2. ACCENT (violet / …)    → the primary color only. Selected
+ *      `document.documentElement.dataset.mode`. Defaults to light.
+ *   2. ACCENT (Bisup / …)     → brand and primary color. Selected
  *      with `document.documentElement.dataset.theme`.
  *
  * The two compose: any accent works in either mode. Neutral
  * tokens (background / card / border / muted / sidebar surfaces /
- * neutral charts / radius) live in the MODE blocks below; accent
- * tokens (--primary*, --ring, --chart-1, --sidebar-primary*,
- * --sidebar-ring) live in the ACCENT blocks. They set disjoint
- * variables, so cascade order between them doesn't matter.
+ * neutral charts / radius) live in the MODE blocks below. Accent
+ * blocks supply the primary, focus, and brand chart colors.
  *
- * `:root` carries the dark-mode + violet defaults so a visitor
+ * `:root` carries the light-mode + Bisup defaults so a visitor
  * renders correctly before JS runs; the boot script in
  * layout.tsx replays the saved mode + accent before first paint.
  *
@@ -90,8 +88,8 @@
 
 /* ---- MODE: neutral surfaces ---- */
 
-:root,
 html[data-mode="dark"] {
+  color-scheme: dark;
   --background: oklch(0.13 0.01 260);
   --foreground: oklch(0.985 0 0);
   --card: oklch(0.18 0.01 260);
@@ -124,7 +122,9 @@ html[data-mode="dark"] {
   --status-critical: #e05252;
 }
 
+:root,
 html[data-mode="light"] {
+  color-scheme: light;
   --background: oklch(0.99 0.002 260);
   --foreground: oklch(0.21 0.01 260);
   --card: oklch(1 0 0);
@@ -160,6 +160,49 @@ html[data-mode="light"] {
 /* ---- ACCENT: primary color ---- */
 
 :root,
+html[data-theme="bisup"] {
+  --bisup-orange: #ff5400;
+  --bisup-indigo: #5249d6;
+  --bisup-purple: #310491;
+  --primary: var(--bisup-indigo);
+  --primary-foreground: #fff;
+  --primary-hover: #4639bb;
+  --primary-soft: rgb(82 73 214 / 0.09);
+  --primary-soft-2: rgb(82 73 214 / 0.16);
+  --ring: var(--primary);
+  --chart-1: var(--primary);
+  --chart-2: #dc4d00;
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-ring: var(--ring);
+}
+
+html[data-theme="bisup"][data-mode="dark"] {
+  --primary: #b5adff;
+  --primary-foreground: #1a1031;
+  --primary-hover: #d3ccff;
+  --primary-soft: rgb(181 173 255 / 0.12);
+  --primary-soft-2: rgb(181 173 255 / 0.22);
+  --chart-2: #ff894e;
+}
+
+.bisup-auth-panel {
+  background: linear-gradient(150deg, #200d47, var(--bisup-purple));
+}
+
+.bisup-auth-panel::after {
+  position: absolute;
+  z-index: -1;
+  right: -11rem;
+  bottom: -15rem;
+  width: 32rem;
+  aspect-ratio: 1;
+  border: 1px solid rgb(255 255 255 / 0.15);
+  border-radius: 50%;
+  box-shadow: 0 0 0 4rem rgb(255 255 255 / 0.04), 0 0 0 8rem rgb(255 255 255 / 0.03);
+  content: "";
+}
+
 html[data-theme="violet"] {
   --primary: oklch(0.526 0.247 293);
   --primary-foreground: oklch(0.985 0 0);
