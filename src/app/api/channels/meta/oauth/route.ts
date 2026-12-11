@@ -6,6 +6,7 @@ import { encrypt } from '@/lib/whatsapp/encryption';
 import {
   isSocialKind,
   socialLoginUrl,
+  socialOAuthChannelsLocation,
   socialOAuthSettings,
   SOCIAL_OAUTH_COOKIE,
   SOCIAL_OAUTH_PATH,
@@ -21,9 +22,13 @@ export async function GET(request: Request) {
     if (!quota.success) return rateLimitResponse(quota);
     const settings = socialOAuthSettings();
     if (!settings)
-      return NextResponse.redirect(
-        new URL('/channels?meta_error=setup', request.url)
-      );
+      return new NextResponse(null, {
+        status: 307,
+        headers: {
+          Location: socialOAuthChannelsLocation({ meta_error: 'setup' }),
+          'Cache-Control': 'no-store',
+        },
+      });
     const kind = new URL(request.url).searchParams.get('kind');
     if (!isSocialKind(kind))
       return NextResponse.json(

@@ -6,6 +6,7 @@ import { verifyTokenMatches } from '@/lib/whatsapp/webhook-signature';
 import {
   eligibleSocialAssets,
   isSocialKind,
+  socialOAuthChannelsLocation,
   socialOAuthSettings,
   SOCIAL_OAUTH_COOKIE,
   SOCIAL_OAUTH_PATH,
@@ -14,16 +15,14 @@ import {
 export async function GET(request: NextRequest) {
   try {
     const { accountId, userId } = await requireRole('admin');
-    const settings = socialOAuthSettings();
-    if (!settings)
-      return NextResponse.json(
-        { error: 'Meta connection is not configured.' },
-        { status: 503 }
-      );
     const finish = (params: Record<string, string>) => {
-      const url = new URL('/channels', settings.origin);
-      url.search = new URLSearchParams(params).toString();
-      const response = NextResponse.redirect(url);
+      const response = new NextResponse(null, {
+        status: 307,
+        headers: {
+          Location: socialOAuthChannelsLocation(params),
+          'Cache-Control': 'no-store',
+        },
+      });
       response.cookies.set(SOCIAL_OAUTH_COOKIE, '', {
         secure: true,
         httpOnly: true,
@@ -31,9 +30,11 @@ export async function GET(request: NextRequest) {
         path: SOCIAL_OAUTH_PATH,
         maxAge: 0,
       });
-      response.headers.set('Cache-Control', 'no-store');
       return response;
     };
+
+    const settings = socialOAuthSettings();
+    if (!settings) return finish({ meta_error: 'setup' });
 
     const state = request.nextUrl.searchParams.get('state');
     const code = request.nextUrl.searchParams.get('code');

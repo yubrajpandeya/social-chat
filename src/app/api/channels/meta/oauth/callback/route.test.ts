@@ -19,7 +19,7 @@ vi.mock('@/lib/channels/meta-social', async (original) => ({
 import { GET } from './route';
 
 const state = 'a'.repeat(43);
-const endpoint = 'https://chat.example.test/api/channels/meta/oauth/callback';
+const endpoint = 'http://localhost:3000/api/channels/meta/oauth/callback';
 
 function request(grant: Record<string, unknown>, expected = state) {
   const cookie = encrypt(
@@ -38,6 +38,7 @@ function request(grant: Record<string, unknown>, expected = state) {
 }
 
 beforeEach(() => {
+  calls.exchange.mockClear();
   vi.stubEnv('BISUP_PUBLIC_URL', 'https://chat.example.test');
   vi.stubEnv('META_SOCIAL_APP_ID', '12345');
   vi.stubEnv('META_SOCIAL_APP_SECRET', 'test-meta-social-app');
@@ -46,6 +47,18 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe('Meta OAuth callback', () => {
+  it('returns to the public Channels page and clears the cookie if setup is incomplete', async () => {
+    vi.stubEnv('META_SOCIAL_VERIFY_TOKEN', undefined);
+    const response = await GET(request({}));
+    expect(response.status).toBe(307);
+    expect(response.headers.get('location')).toBe(
+      'https://chat.example.test/channels?meta_error=setup'
+    );
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('set-cookie')).toContain('Max-Age=0');
+    expect(calls.exchange).not.toHaveBeenCalled();
+  });
+
   it('rejects a session for another workspace or a mismatched state before calling Meta', async () => {
     const wrongWorkspace = await GET(request({ accountId: 'workspace-b' }));
     const wrongState = await GET(request({}, 'b'.repeat(43)));
@@ -63,7 +76,9 @@ describe('Meta OAuth callback', () => {
       'messenger',
       'test-code'
     );
-    expect(response.headers.get('location')).toContain('meta_error=no_assets');
+    expect(response.headers.get('location')).toBe(
+      'https://chat.example.test/channels?meta_error=no_assets'
+    );
     expect(response.headers.get('set-cookie')).toContain('Max-Age=0');
   });
 });

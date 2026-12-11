@@ -23,27 +23,40 @@ function metaVersion() {
   return version && /^v\d{1,2}\.\d$/.test(version) ? version : defaultVersion;
 }
 
+function publicHttpsOrigin(value: string | undefined) {
+  const url = value ? URL.parse(value) : null;
+  return url?.protocol === 'https:' && url.href === `${url.origin}/`
+    ? url.origin
+    : null;
+}
+
+export function socialOAuthChannelsLocation(params: Record<string, string>) {
+  const origin =
+    publicHttpsOrigin(process.env.BISUP_PUBLIC_URL) ??
+    publicHttpsOrigin(process.env.NEXT_PUBLIC_SITE_URL);
+  // A relative Location keeps the browser on its current origin when the
+  // public URL is unavailable, even if Next.js received the request locally.
+  return `${origin ?? ''}/channels?${new URLSearchParams(params)}`;
+}
+
 export function socialOAuthSettings() {
   const {
     META_SOCIAL_APP_ID: appId,
     META_SOCIAL_APP_SECRET: appSecret,
     META_SOCIAL_VERIFY_TOKEN,
   } = process.env;
-  const url = URL.parse(process.env.BISUP_PUBLIC_URL ?? '');
+  const origin = publicHttpsOrigin(process.env.BISUP_PUBLIC_URL);
   if (
     !numericId(appId) ||
-    !appSecret ||
-    !META_SOCIAL_VERIFY_TOKEN ||
-    !url ||
-    url.protocol !== 'https:' ||
-    url.href !== `${url.origin}/`
+    !appSecret?.trim() ||
+    !META_SOCIAL_VERIFY_TOKEN?.trim() ||
+    !origin
   )
     return null;
   return {
     appId,
     appSecret,
-    origin: url.origin,
-    redirectUri: new URL(`${SOCIAL_OAUTH_PATH}/callback`, url.origin).href,
+    redirectUri: new URL(`${SOCIAL_OAUTH_PATH}/callback`, origin).href,
   };
 }
 

@@ -12,7 +12,16 @@ An administrator can open a WhatsApp thread in the inbox and select **Import Wha
 
 ## Messenger and Page-linked Instagram
 
-Set `BISUP_PUBLIC_URL`, `META_SOCIAL_APP_ID`, `META_SOCIAL_APP_SECRET` and `META_SOCIAL_VERIFY_TOKEN`. In the Meta app register the exact public redirect URI `/api/channels/meta/oauth/callback`. Configure the `/api/channels/meta/webhook` callback for Page and Instagram message events. Use the social app's verify token for the handshake.
+Set these variables in the Bisup Chat runtime environment and restart the app so it reads the updated settings.
+
+| Variable | Value |
+| --- | --- |
+| `BISUP_PUBLIC_URL` | Public HTTPS origin without a path, for example `https://chat.bisup.com`. |
+| `META_SOCIAL_APP_ID` | Numeric ID of the Meta app used for Messenger and Instagram. |
+| `META_SOCIAL_APP_SECRET` | Secret from that Meta app's settings. Keep it on the server. |
+| `META_SOCIAL_VERIFY_TOKEN` | A private value you choose and enter in the Meta Webhooks configuration. |
+
+For Bisup Chat production, add `https://chat.bisup.com/api/channels/meta/oauth/callback` under **Valid OAuth Redirect URIs**. Set the Meta Webhooks callback to `https://chat.bisup.com/api/channels/meta/webhook` for Page and Instagram message events, using the same verify token. For other deployments, use their configured public origin for both URLs.
 
 Enable Facebook Login and the approved Page permissions `pages_show_list`, `pages_manage_metadata`, `pages_messaging` and `pages_read_engagement`. The Instagram connection also requests `instagram_basic` and `instagram_manage_messages`. When using Facebook Login for Business, set the corresponding configuration IDs and match the permissions in their Meta configuration. Test with eligible app roles before relying on Advanced Access for external users.
 

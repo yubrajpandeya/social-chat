@@ -12,7 +12,8 @@ interface Selection {
 }
 
 const errors: Record<string, string> = {
-  setup: 'Configure the Meta app and callback URL on the Bisup Chat server.',
+  setup:
+    'Meta setup is incomplete. Check BISUP_PUBLIC_URL, META_SOCIAL_APP_ID, META_SOCIAL_APP_SECRET, and META_SOCIAL_VERIFY_TOKEN on the Bisup Chat server.',
   expired: 'The authorization session expired. Start the connection again.',
   denied: 'Meta authorization was canceled.',
   provider:
