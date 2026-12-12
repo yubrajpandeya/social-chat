@@ -53,6 +53,18 @@ Bisup Chat reads the final reply from `choices[0].message.content` and discards 
 
 Review the workspace knowledge base before enabling WhatsApp auto-replies. Use the playground to verify English, Nepali and Roman Nepali behavior against the workspace's own examples.
 
+## Workspace customer support
+
+Apply migration `079_ai_support_profile.sql` before rolling out this version. Existing provider credentials, behavior instructions, and fallback assignee carry forward. New support profiles use the workspace name until an administrator supplies a company name. Website chat, Telegram, Messenger, and Instagram auto-replies require an explicit opt-in under **Workspace support profile**. WhatsApp keeps its existing auto-reply setting and flow precedence.
+
+For the Bisup workspace, set **Assistant name** to `Bisup AI`, **Company name** to `Bisup Host`, **Legal company name** to `Bisup Innovations Pvt. Ltd.`, **Official website** to `https://bisup.com`, and **Client portal URL** to `https://my.bisup.com`. Fill in current services, tone, language, and escalation preferences for this workspace. Add verified service details, prices, and policies to the knowledge base. The model can ask about a customer's website or migration when the exact offer is uncertain. To test the full greeting-to-handoff example with live auto-replies in staging, set the reply cap to at least five.
+
+Configure **Technical support** with the display name `Senior Technical Support` and choose its workspace agents in assignment order. Configure billing, sales, and general routes the same way as needed. You can customize each route's confirmation in English, Nepali Unicode, and Roman Nepali. On transfer, the first eligible member is assigned, the roster is notified, the bot is paused, and the inbox records the handoff. An unavailable team produces a failure message. A missing department falls back to the general route, the existing fallback agent, or the shared inbox.
+
+In **AI Agents → Playground**, try `hi`, `what is your name`, `ma lai hosting chayo`, `wordpress website ho`, then `mero purano hosting ma problem xa senior sanga kura garnu xa`. Try `मलाई डोमेन चाहिएको छ।` and switch knowledge retrieval off and on to compare. The playground shows model settings, response latency, reported token counts, knowledge matches, and the simulated routing result. Clear the conversation after a successful simulated transfer. Admins can request a redacted preview of the instructions. The preview omits workspace text, conversation history, account records, and knowledge excerpts.
+
+On a workspace authorized for WHMCS, admins can enable verified account facts for agent-reviewed drafts. Staff verify the customer independently and opt in for one draft at a time. Lookup uses the conversation contact’s saved email and excludes customer identifiers and contact details from the provider context. Automatic replies and playground requests use workspace knowledge and omit private WHMCS records.
+
 ## WHMCS
 
 Set `WHMCS_WORKSPACE_ID` to the single workspace authorized to see Bisup Host data. Set `WHMCS_API_IDENTIFIER` and `WHMCS_API_SECRET` from a WHMCS API credential whose role allows only `GetClientsDetails`, `GetClientsProducts`, `GetClientsDomains` and `GetInvoices`. If WHMCS requires an IP allowlist, add the app server's egress IP. The default base URL is `https://my.bisup.com`. Use `WHMCS_BASE_URL` for staging. An authenticated agent can load up to ten results per group from the inbox contact sidebar for the CRM contact's recorded email. See [WHMCS API access control](https://developers.whmcs.com/api/access-control/) and the [API reference](https://developers.whmcs.com/api-reference/).

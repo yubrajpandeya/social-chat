@@ -1,4 +1,5 @@
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
+import { dispatchChannelAiReply } from '@/lib/ai/channel-reply';
 import { supabaseAdmin } from '@/lib/flows/admin-client';
 import { parseSocialWebhook } from '@/lib/channels/meta-messages';
 import {
@@ -87,7 +88,7 @@ export async function POST(request: Request) {
           { error: 'The channel is still connecting.' },
           { status: 503 }
         );
-      const { error } = 'message' in event ?
+      const { data, error } = 'message' in event ?
         await db.rpc('ingest_meta_messages', {
           p_channel_id: channel.id, p_recipient: event.recipient, p_messages: [event.message], p_historical: false,
         }) :
@@ -97,6 +98,11 @@ export async function POST(request: Request) {
           p_actor: event.record.actor ?? null,
         });
       if (error) throw error;
+      if ('message' in event && data?.messages === 1 && event.message.direction === 'customer' &&
+        event.message.kind === 'text' && event.message.content?.trim()) {
+        after(() => dispatchChannelAiReply({ channelId: channel.id, kind: event.kind, recipient: event.recipient,
+          inboundId: event.message.id, receivedAt: event.message.sent_at }));
+      }
     }
     return NextResponse.json({ received: true });
   } catch (error) {

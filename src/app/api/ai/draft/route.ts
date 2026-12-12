@@ -3,10 +3,8 @@ import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { loadAiConfig } from '@/lib/ai/config'
 import { buildConversationContext } from '@/lib/ai/context'
-import { retrieveKnowledge } from '@/lib/ai/knowledge'
-import { generateReply } from '@/lib/ai/generate'
-import { buildSystemPrompt } from '@/lib/ai/defaults'
-import { latestUserMessage } from '@/lib/ai/query'
+import { generateSupportReply } from '@/lib/ai/support-generation'
+import { loadVerifiedWhmcsContext } from '@/lib/ai/whmcs-context'
 import { logAiUsage } from '@/lib/ai/usage'
 import { supabaseAdmin } from '@/lib/ai/admin-client'
 import { AiError } from '@/lib/ai/types'
@@ -50,8 +48,9 @@ export async function POST(request: Request) {
     // row means "not yours / not found" either way.
     const { data: conversation, error: convErr } = await supabase
       .from('conversations')
-      .select('id')
+      .select('id, contact_id')
       .eq('id', conversationId)
+      .eq('account_id', accountId)
       .maybeSingle()
     if (convErr) {
       console.error('[ai/draft] conversation lookup error:', convErr)
@@ -92,22 +91,12 @@ export async function POST(request: Request) {
       )
     }
 
-    // Ground the draft in the account's knowledge base (best-effort —
-    // returns [] when there's no KB or retrieval fails).
-    const knowledge = await retrieveKnowledge(
-      supabase,
-      accountId,
-      config,
-      latestUserMessage(messages),
-    )
-
-    const systemPrompt = buildSystemPrompt({
-      userPrompt: config.systemPrompt,
-      mode: 'draft',
-      knowledge,
-    })
-
-    const { text, usage } = await generateReply({ config, systemPrompt, messages })
+    let authorizedAccountContext: string | undefined
+    if (body.verified_customer_account === true && config.supportProfile?.allowWhmcsDrafts) {
+      authorizedAccountContext = await loadVerifiedWhmcsContext(supabase, accountId, conversation.contact_id).catch(() => undefined)
+    }
+    const { text, usage } = await generateSupportReply({ db: supabase, accountId, config, messages,
+      mode: 'draft', authorizedAccountContext })
 
     // Record spend on the account's BYO key. Best-effort + via the
     // service role (the log has no `authenticated` INSERT policy). This
@@ -129,7 +118,7 @@ export async function POST(request: Request) {
       console.error('[ai/draft] usage log skipped:', logErr)
     }
 
-    return NextResponse.json({ draft: text })
+    return NextResponse.json({ draft: text, account_context_used: Boolean(authorizedAccountContext) })
   } catch (err) {
     if (err instanceof AiError) {
       return NextResponse.json(

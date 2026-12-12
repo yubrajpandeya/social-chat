@@ -71,6 +71,12 @@ describe('parseGeneration', () => {
     })
   })
 
+  it('strips every handoff marker and extracts the first validated department and language', () => {
+    expect(parseGeneration('Huss hajur. [[HANDOFF:technical:roman-ne]] [[HANDOFF:arbitrary]]')).toEqual({
+      text: 'Huss hajur.', handoff: true, handoffDepartment: 'technical', handoffLanguage: 'roman-ne', usage: null,
+    })
+  })
+
   it('passes usage straight through', () => {
     const usage = { promptTokens: 10, completionTokens: 5, totalTokens: 15 }
     expect(parseGeneration('Hi', usage)).toEqual({

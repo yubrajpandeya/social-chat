@@ -14,8 +14,7 @@ const h = vi.hoisted(() => ({
     conv: null as Record<string, unknown> | null,
     autoResponders: [] as { id: string }[],
     claim: true as boolean,
-    updatePayload: null as Record<string, unknown> | null,
-    updates: [] as { payload: Record<string, unknown>; isNull: string[] }[],
+    handoffStatus: 'applied',
     rpcCalls: [] as { name: string; args: unknown }[],
     latestInbound: [] as { message_id: string }[],
   },
@@ -24,7 +23,7 @@ const h = vi.hoisted(() => ({
 vi.mock('./config', () => ({ loadAiConfig: h.loadAiConfig }))
 vi.mock('./context', () => ({ buildConversationContext: h.buildConversationContext }))
 vi.mock('./knowledge', () => ({ retrieveKnowledge: h.retrieveKnowledge }))
-vi.mock('./generate', () => ({ generateReply: h.generateReply }))
+vi.mock('./generate', async importOriginal => ({ ...await importOriginal<typeof import('./generate')>(), generateReply: h.generateReply }))
 vi.mock('@/lib/flows/meta-send', () => ({
   engineSendText: h.engineSendText,
   loadAccountMetaCredentials: h.loadAccountMetaCredentials,
@@ -61,26 +60,11 @@ vi.mock('./admin-client', () => ({
         eq: () => select,
         maybeSingle: async () => ({ data: h.state.conv, error: null }),
       }
-      return {
-        select: () => select,
-        update: (payload: Record<string, unknown>) => {
-          h.state.updatePayload = { ...h.state.updatePayload, ...payload }
-          const record = { payload, isNull: [] as string[] }
-          h.state.updates.push(record)
-          const result = Promise.resolve({ error: null })
-          const filter = Object.assign(result, {
-            is: (column: string) => {
-              record.isNull.push(column)
-              return result
-            },
-          })
-          return { eq: () => filter }
-        },
-      }
+      return { select: () => select }
     },
     rpc: (name: string, args: unknown) => {
       h.state.rpcCalls.push({ name, args })
-      return Promise.resolve({ data: h.state.claim, error: null })
+      return Promise.resolve({ data: name === 'apply_ai_support_handoff' ? h.state.handoffStatus : h.state.claim, error: null })
     },
   }),
 }))
@@ -119,8 +103,7 @@ beforeEach(() => {
   }
   h.state.autoResponders = []
   h.state.claim = true
-  h.state.updatePayload = null
-  h.state.updates = []
+  h.state.handoffStatus = 'applied'
   h.state.rpcCalls = []
   h.state.latestInbound = [{ message_id: 'wamid.inbound-1' }]
   h.loadAiConfig.mockResolvedValue(aiConfig())
@@ -313,38 +296,50 @@ describe('dispatchInboundToAiReply — typing indicator (#527)', () => {
 })
 
 describe('dispatchInboundToAiReply — handoff', () => {
-  it('disables auto-reply, writes a summary, and does not send on handoff', async () => {
+  it('confirms a transfer only after the RPC records the handoff', async () => {
     h.generateReply.mockResolvedValue({ text: '', handoff: true })
     await dispatchInboundToAiReply(ARGS)
-    expect(h.engineSendText).not.toHaveBeenCalled()
-    expect(h.state.rpcCalls).toHaveLength(0)
-    expect(h.state.updatePayload).toMatchObject({ ai_autoreply_disabled: true })
-    expect(h.state.updatePayload?.ai_handoff_summary).toContain(
-      'AI agent handed off',
-    )
-    // No handoff target configured → conversation left unassigned.
-    expect(h.state.updatePayload).not.toHaveProperty('assigned_agent_id')
+    expect(h.state.rpcCalls).toEqual([{ name: 'apply_ai_support_handoff', args: expect.objectContaining({
+      p_account_id: 'acct-1', p_conversation_id: 'conv-1', p_members: [],
+      p_summary: expect.stringContaining('AI agent handed off'),
+    }) }])
+    expect(h.engineSendText).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining('transferred') }))
   })
 
   it('routes to the configured handoff agent on handoff', async () => {
     h.loadAiConfig.mockResolvedValue(aiConfig({ handoffAgentId: 'agent-7' }))
     h.generateReply.mockResolvedValue({ text: '', handoff: true })
     await dispatchInboundToAiReply(ARGS)
-    expect(h.state.updatePayload).toMatchObject({
-      ai_autoreply_disabled: true,
-      assigned_agent_id: 'agent-7',
-    })
+    expect(h.state.rpcCalls[0]).toMatchObject({ name: 'apply_ai_support_handoff', args: { p_members: ['agent-7'] } })
   })
 
-  it('assigns the handoff agent only while the thread is still unassigned', async () => {
-    h.loadAiConfig.mockResolvedValue(aiConfig({ handoffAgentId: 'agent-7' }))
-    h.generateReply.mockResolvedValue({ text: '', handoff: true })
+  it('keeps a failed team assignment from generating a success confirmation', async () => {
+    h.loadAiConfig.mockResolvedValue(aiConfig({ supportProfile: { routes: { technical: {
+      name: 'Senior Technical Support', memberIds: ['agent-1', 'agent-2'], replies: {},
+    } } } }))
+    h.generateReply.mockResolvedValue({ text: 'Transferred.', handoff: true, handoffDepartment: 'technical', handoffLanguage: 'roman-ne' })
+    h.state.handoffStatus = 'unavailable'
     await dispatchInboundToAiReply(ARGS)
-    const pause = h.state.updates.find((u) => 'ai_autoreply_disabled' in u.payload)
-    const assign = h.state.updates.find((u) => 'assigned_agent_id' in u.payload)
-    expect(pause?.payload).not.toHaveProperty('assigned_agent_id')
-    expect(pause?.isNull).toEqual([])
-    expect(assign?.payload).toEqual({ assigned_agent_id: 'agent-7' })
-    expect(assign?.isNull).toEqual(['assigned_agent_id'])
+    expect(h.state.rpcCalls[0].args).toMatchObject({ p_department: 'technical', p_members: ['agent-1', 'agent-2'] })
+    expect(h.engineSendText).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining('transfer garna sakina') }))
+  })
+
+  it('sends no confirmation when a concurrent handoff or newer message won the race', async () => {
+    h.generateReply.mockResolvedValue({ text: '', handoff: true })
+    h.state.handoffStatus = 'skipped'
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.engineSendText).not.toHaveBeenCalled()
+  })
+
+  it('opts the website into the shared live pipeline explicitly', async () => {
+    const sendReply = vi.fn()
+    const params = { ...ARGS, channel: 'website_chat' as const, sendReply }
+    await dispatchInboundToAiReply(params)
+    expect(h.generateReply).not.toHaveBeenCalled()
+    h.loadAiConfig.mockResolvedValue(aiConfig({ supportProfile: { autoReplyChannels: ['website_chat'] } }))
+    await dispatchInboundToAiReply(params)
+    expect(sendReply).toHaveBeenCalledWith('Hello!')
+    expect(h.engineSendText).not.toHaveBeenCalled()
+    expect(h.sendTypingIndicator).not.toHaveBeenCalled()
   })
 })

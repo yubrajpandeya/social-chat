@@ -1,4 +1,5 @@
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
+import { dispatchChannelAiReply } from '@/lib/ai/channel-reply';
 import { supabaseAdmin } from '@/lib/flows/admin-client';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { readCappedBody } from '@/lib/whatsapp/webhook-body';
@@ -64,7 +65,7 @@ export async function POST(
     }
     const message = parseTelegramTextUpdate(update);
     if (!message) return NextResponse.json({ received: true });
-    const { error } = await db.rpc('receive_channel_text', {
+    const { data: inserted, error } = await db.rpc('receive_channel_text', {
       p_channel_id: id,
       p_recipient_id: message.recipientId,
       p_display_name: message.displayName,
@@ -79,6 +80,8 @@ export async function POST(
         { status: 503 }
       );
     }
+    if (inserted === true) after(() => dispatchChannelAiReply({ channelId: id, kind: 'telegram',
+      recipient: message.recipientId, inboundId: message.externalMessageId, receivedAt: message.receivedAt }));
     return NextResponse.json({ received: true });
   } catch {
     return NextResponse.json(

@@ -24,6 +24,8 @@ import {
   Zap,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useAuth } from "@/hooks/use-auth";
+import { fetchAiAccountStatus } from "@/lib/ai/account-status-cache";
 import { GatedButton } from "@/components/ui/gated-button";
 import {
   DropdownMenu,
@@ -152,11 +154,25 @@ export function MessageComposer({
 }: MessageComposerProps) {
   const t = useTranslations("Inbox.composer");
   const tGate = useTranslations("GatedButton");
+  const { accountId } = useAuth();
 
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [drafting, setDrafting] = useState(false);
+  const [whmcsDraftAccount, setWhmcsDraftAccount] = useState<string | null>(null);
+  const [verifiedConversation, setVerifiedConversation] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (!accountId) return;
+    let current = true;
+    void fetchAiAccountStatus(accountId).then(status => {
+      if (current) setWhmcsDraftAccount(status.whmcsDraftsAvailable ? accountId : null);
+    });
+    return () => { current = false; };
+  }, [accountId]);
+  const whmcsAvailable = Boolean(accountId && whmcsDraftAccount === accountId);
+  const verifiedAccount = whmcsAvailable && verifiedConversation === conversationId;
 
   // Enter-to-send only on devices with a mouse/keyboard (fine pointer).
   // On touch devices (phones) Enter inserts a newline and the Send button
@@ -286,11 +302,12 @@ export function MessageComposer({
   const handleDraft = useCallback(async () => {
     if (drafting) return;
     setDrafting(true);
+    setVerifiedConversation(null);
     try {
       const res = await fetch("/api/ai/draft", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ conversation_id: conversationId }),
+        body: JSON.stringify({ conversation_id: conversationId, verified_customer_account: verifiedAccount }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -306,6 +323,7 @@ export function MessageComposer({
         toast.error(t("draftEmpty"));
         return;
       }
+      if (verifiedAccount && !data.account_context_used) toast.info(t("whmcsDraftUnavailable"));
       setText(draftText);
       // Let the textarea grow to fit and drop the cursor at the end so
       // the agent can tweak immediately.
@@ -322,7 +340,7 @@ export function MessageComposer({
     } finally {
       setDrafting(false);
     }
-  }, [drafting, conversationId, adjustHeight, t]);
+  }, [drafting, conversationId, verifiedAccount, adjustHeight, t]);
 
   // ---- Interactive message + quick replies --------------------------
 
@@ -637,6 +655,13 @@ export function MessageComposer({
         {uploadProgress !== undefined && <progress value={uploadProgress} max={100} aria-label="Attachment upload" />}
       </div>}
 
+      {whmcsAvailable && !inputsDisabled && !draft && !recording && (
+        <label className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
+          <input type="checkbox" checked={verifiedAccount} disabled={drafting}
+            onChange={event => setVerifiedConversation(event.target.checked ? conversationId : null)} />
+          {t("verifiedWhmcsDraft")}
+        </label>
+      )}
       {draft ? (
         <MediaDraftPreview
           draft={draft}

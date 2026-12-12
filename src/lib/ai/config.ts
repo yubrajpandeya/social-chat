@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import type { AiConfig } from './types'
+import { cleanSupportProfile } from './support-profile'
 
 interface AiConfigRow {
   provider: 'openai' | 'anthropic' | 'openai_compatible'
@@ -13,10 +14,12 @@ interface AiConfigRow {
   auto_reply_max_per_conversation: number
   handoff_agent_id: string | null
   embeddings_api_key: string | null
+  support_profile?: unknown
+  workspace?: { name: string }
 }
 
 const CONFIG_COLUMNS =
-  'provider, model, base_url, api_key, system_prompt, is_active, auto_reply_enabled, auto_reply_max_per_conversation, handoff_agent_id, embeddings_api_key'
+  'provider, model, base_url, api_key, system_prompt, is_active, auto_reply_enabled, auto_reply_max_per_conversation, handoff_agent_id, embeddings_api_key, support_profile, workspace:accounts(name)'
 
 /**
  * Load and decrypt the account's AI config for *use* (draft or
@@ -44,7 +47,7 @@ export async function loadAiConfig(
   if (error) throw error
   if (!data) return null
 
-  const row = data as AiConfigRow
+  const row = data as unknown as AiConfigRow
   // The Playground passes requireActive:false so an admin can test the
   // agent before flipping the master switch on.
   if (requireActive && !row.is_active) return null
@@ -76,6 +79,8 @@ export async function loadAiConfig(
     baseUrl: row.base_url,
     apiKey: decrypt(row.api_key),
     systemPrompt: row.system_prompt,
+    workspaceName: row.workspace?.name,
+    supportProfile: cleanSupportProfile(row.support_profile),
     isActive: row.is_active,
     autoReplyEnabled: row.auto_reply_enabled,
     autoReplyMaxPerConversation: row.auto_reply_max_per_conversation,

@@ -1,9 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 
-const { rpc } = vi.hoisted(() => ({
-  rpc: vi.fn(async () => ({ error: null })),
+const { rpc, schedule, dispatch } = vi.hoisted(() => ({
+  rpc: vi.fn(async () => ({ data: false, error: null })),
+  schedule: vi.fn(),
+  dispatch: vi.fn(),
 }));
+vi.mock('next/server', async importOriginal => ({ ...await importOriginal<typeof import('next/server')>(), after: schedule }));
+vi.mock('@/lib/ai/channel-reply', () => ({ dispatchChannelAiReply: dispatch }));
 const id = 'c7777777-2222-4222-8222-222222222222';
 const origin = 'https://shop.example.test';
 let configuredOrigin = origin;
@@ -132,5 +136,15 @@ describe('public website chat endpoint', () => {
       p_text: 'Namaste',
       p_received_at: expect.any(String),
     });
+    expect(schedule).not.toHaveBeenCalled();
+  });
+
+  it('schedules the live assistant only after a new customer message is persisted', async () => {
+    rpc.mockResolvedValueOnce({ data: true, error: null });
+    expect((await POST(request(origin, { action: 'send', session, id, text: 'ma lai hosting chayo' }), context)).status).toBe(200);
+    const job = schedule.mock.lastCall?.[0];
+    expect(job).toBeTypeOf('function');
+    await job();
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ channelId: id, kind: 'website_chat', inboundId: `website:${id}` }));
   });
 });

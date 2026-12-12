@@ -1,5 +1,6 @@
 export interface AiAccountStatus {
   autoReplyOn: boolean
+  whmcsDraftsAvailable?: boolean
 }
 
 export const AI_ACCOUNT_STATUS_TTL_MS = 30_000
@@ -24,6 +25,7 @@ export async function fetchAiAccountStatus(
     const j = await res.json()
     const status = {
       autoReplyOn: !!(j?.configured && j?.is_active && j?.auto_reply_enabled),
+      ...(j?.is_active && j?.whmcs_drafts_available === true ? { whmcsDraftsAvailable: true } : {}),
     }
     statusCache.set(accountId, { status, expiresAt: now() + AI_ACCOUNT_STATUS_TTL_MS })
     return status

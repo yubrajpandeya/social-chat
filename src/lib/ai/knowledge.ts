@@ -15,6 +15,15 @@ export interface IngestResult {
 }
 
 const CHUNK_DELETE_BATCH = 100
+const SUPPORT_TERMS: [RegExp, string][] = [
+  [/\bwordpress\b|वर्डप्रेस/iu, 'wordpress'],
+  [/\bvps\b|भीपीएस|भिपिएस/iu, 'vps'],
+  [/\bdomain\b|डोमेन/iu, 'domain'],
+  [/\bhosting\b|होस्टिङ|होस्टिंग/iu, 'hosting'],
+  [/\brenew\w*\b|नवीकरण/iu, 'renewal'],
+  [/\bmigrat\w*\b|माइग्रेसन/iu, 'migration'],
+  [/\bwebsite\b|वेबसाइट/iu, 'website'],
+]
 
 interface MatchRow {
   id: string
@@ -135,15 +144,18 @@ export async function retrieveKnowledge(
   // Lexical top-up (also the sole path when there's no embeddings key).
   if (picked.size < k) {
     try {
-      const { data, error } = await db.rpc('match_ai_knowledge_fts', {
-        p_account_id: accountId,
-        p_query: query,
-        p_match_count: k,
-      })
-      if (!error && Array.isArray(data)) {
-        for (const row of data as MatchRow[]) {
-          if (picked.size >= k) break
-          if (!picked.has(row.id)) picked.set(row.id, row.content)
+      const focusedTerms = SUPPORT_TERMS.filter(([pattern]) => pattern.test(query)).map(([, term]) => term)
+      const searches = [...new Set([query, ...focusedTerms])].slice(0, 4)
+      for (const term of searches) {
+        if (picked.size >= k) break
+        const { data, error } = await db.rpc('match_ai_knowledge_fts', {
+          p_account_id: accountId, p_query: term, p_match_count: k,
+        })
+        if (!error && Array.isArray(data)) {
+          for (const row of data as MatchRow[]) {
+            if (picked.size >= k) break
+            if (!picked.has(row.id)) picked.set(row.id, row.content)
+          }
         }
       }
     } catch (err) {

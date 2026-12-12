@@ -1,18 +1,16 @@
 import { supabaseAdmin } from './admin-client'
 import { loadAiConfig } from './config'
 import { buildConversationContext } from './context'
-import { retrieveKnowledge } from './knowledge'
-import { generateReply } from './generate'
-import { buildSystemPrompt } from './defaults'
-import { buildHandoffSummary } from './handoff'
+import { generateSupportReply } from './support-generation'
+import { buildHandoffSummary, resolveSupportHandoff } from './handoff'
 import { logAiUsage } from './usage'
-import { latestUserMessage } from './query'
 import {
   engineSendText,
   loadAccountMetaCredentials,
 } from '@/lib/flows/meta-send'
 import { sendTypingIndicator } from '@/lib/whatsapp/meta-api'
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit'
+import type { SupportChannel } from './support-profile'
 
 interface DispatchArgs {
   /** Tenancy key — drives config, contact, and whatsapp_config lookups. */
@@ -26,6 +24,8 @@ interface DispatchArgs {
    *  a typing indicator (which also marks it read) is shown while the
    *  reply is generated. Optional so older callers keep working. */
   inboundMessageId?: string
+  channel?: SupportChannel
+  sendReply?: (text: string) => Promise<unknown>
 }
 
 /**
@@ -56,13 +56,18 @@ export async function dispatchInboundToAiReply(
     contactId,
     configOwnerUserId,
     inboundMessageId,
+    channel,
   } = args
+  const sendReply = args.sendReply ?? ((text: string) => engineSendText({
+    accountId, userId: configOwnerUserId, conversationId, contactId, text, aiGenerated: true,
+  }))
 
   try {
     const db = supabaseAdmin()
 
     const config = await loadAiConfig(db, accountId)
     if (!config || !config.autoReplyEnabled) return
+    if (channel && !config.supportProfile?.autoReplyChannels?.includes(channel)) return
 
     // Deterministic, user-configured responders win over the LLM — the
     // caller already excludes messages a Flow consumed. Message-level
@@ -119,29 +124,12 @@ export async function dispatchInboundToAiReply(
     // 25 s or when our reply lands, whichever is first, so there's
     // nothing to undo on the handoff / no-text path. Strictly
     // best-effort: a failed indicator must never cost us the reply.
-    if (inboundMessageId) {
+    if (inboundMessageId && !channel) {
       await showTypingIndicator(db, accountId, inboundMessageId, conv.channel_id)
     }
 
-    // Ground the reply in the account's knowledge base (best-effort).
-    const knowledge = await retrieveKnowledge(
-      db,
-      accountId,
-      config,
-      latestUserMessage(messages),
-    )
-
-    const systemPrompt = buildSystemPrompt({
-      userPrompt: config.systemPrompt,
-      mode: 'auto_reply',
-      knowledge,
-    })
-
-    const { text, handoff, usage } = await generateReply({
-      config,
-      systemPrompt,
-      messages,
-    })
+    const result = await generateSupportReply({ db, accountId, config, messages, mode: 'auto_reply' })
+    const { text, handoff, usage } = result
 
     // Record token spend on the account's BYO key. Fire-and-forget so it
     // never adds latency to the customer-facing send: `logAiUsage`
@@ -158,30 +146,20 @@ export async function dispatchInboundToAiReply(
     })
 
     if (handoff || !text) {
-      // The model can't (or shouldn't) answer — stop auto-replying on
-      // this thread and hand it to a human. We (a) pause the bot here
-      // (sticky until re-enabled), (b) route the conversation to the
-      // configured handoff agent — null leaves it in the shared queue —
-      // and (c) leave a short internal note so whoever picks it up has
-      // context. Assigning fires the `on_conversation_assigned` trigger,
-      // which notifies the agent.
+      const target = resolveSupportHandoff(config, result, messages)
       const summary = buildHandoffSummary({
         messages,
         replyCount: conv.ai_reply_count ?? 0,
+        target: target.name,
       })
-      await db
-        .from('conversations')
-        .update({ ai_autoreply_disabled: true, ai_handoff_summary: summary })
-        .eq('id', conversationId)
-      // Only set the assignee when a target is configured AND the thread
-      // isn't already owned — never stomp an existing human assignment.
-      if (config.handoffAgentId) {
-        await db
-          .from('conversations')
-          .update({ assigned_agent_id: config.handoffAgentId })
-          .eq('id', conversationId)
-          .is('assigned_agent_id', null)
-      }
+      const { data: status, error } = await db.rpc('apply_ai_support_handoff', {
+        p_account_id: accountId, p_conversation_id: conversationId,
+        p_department: target.department, p_target_name: target.name,
+        p_members: target.members, p_summary: summary, p_inbound_message_id: inboundMessageId ?? null,
+      })
+      if (error) console.warn('[ai auto-reply] handoff failed', { code: error.code })
+      if (status === 'skipped') return
+      await sendReply(status === 'applied' ? target.successReply : target.failureReply)
       return
     }
 
@@ -214,14 +192,7 @@ export async function dispatchInboundToAiReply(
     }
     if (claimed !== true) return
 
-    await engineSendText({
-      accountId,
-      userId: configOwnerUserId,
-      conversationId,
-      contactId,
-      text,
-      aiGenerated: true,
-    })
+    await sendReply(text)
   } catch (err) {
     console.error('[ai auto-reply] dispatch failed:', err)
   }
@@ -238,6 +209,7 @@ async function hasNewerInbound(
     .eq('conversation_id', conversationId)
     .eq('sender_type', 'customer')
     .order('created_at', { ascending: false })
+    .order('id', { ascending: false })
     .limit(1)
   if (error || !data || data.length === 0) return false
   return data[0].message_id !== inboundMessageId

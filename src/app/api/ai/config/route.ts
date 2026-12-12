@@ -12,6 +12,8 @@ import { AiError, type AiProvider } from '@/lib/ai/types'
 import { normalizeOpenAiCompatibleBaseUrl } from '@/lib/ai/providers/openai-compatible'
 import { canReuseStoredAiKey } from '@/lib/ai/stored-key'
 import { getT } from '@/lib/i18n/translate'
+import { cleanSupportProfile } from '@/lib/ai/support-profile'
+import { getWhmcsConfig } from '@/lib/integrations/whmcs'
 
 const t = getT('Api')
 
@@ -35,7 +37,7 @@ export async function GET() {
       // `api_key` is selected only to derive `has_key` — it is stripped
       // out below and never returned to the client.
       .select(
-        'provider, model, base_url, system_prompt, is_active, auto_reply_enabled, auto_reply_max_per_conversation, handoff_agent_id, api_key, embeddings_api_key',
+        'provider, model, base_url, system_prompt, is_active, auto_reply_enabled, auto_reply_max_per_conversation, handoff_agent_id, api_key, embeddings_api_key, support_profile',
       )
       .eq('account_id', accountId)
       .maybeSingle()
@@ -56,6 +58,7 @@ export async function GET() {
       configured: true,
       has_key: !!api_key,
       has_embeddings_key: !!embeddings_api_key,
+      whmcs_drafts_available: Boolean(cleanSupportProfile(safe.support_profile).allowWhmcsDrafts && getWhmcsConfig(accountId)),
       ...safe,
     })
   } catch (err) {
@@ -110,6 +113,15 @@ export async function POST(request: Request) {
     const rawHandoff =
       typeof body.handoff_agent_id === 'string' ? body.handoff_agent_id.trim() : ''
     const handoffProvided = 'handoff_agent_id' in body
+    const supportProfile = 'support_profile' in body ? cleanSupportProfile(body.support_profile) : undefined
+    const routeMembers = [...new Set(Object.values(supportProfile?.routes ?? {}).flatMap(route => route.memberIds))]
+    if (routeMembers.length) {
+      const { data: eligible, error: membersError } = await supabase.from('profiles')
+        .select('user_id').eq('account_id', accountId).in('user_id', routeMembers)
+        .in('account_role', ['owner', 'admin', 'agent'])
+      if (membersError) return toErrorResponse(membersError)
+      if (eligible?.length !== routeMembers.length) return bad(t('ai.handoffNotMember'))
+    }
     let handoffAgentId: string | null = null
     if (rawHandoff) {
       const { data: member } = await supabase
@@ -235,6 +247,7 @@ export async function POST(request: Request) {
     // Only touch the handoff target when the form actually sent the field,
     // so a partial save (e.g. flipping a toggle) doesn't wipe it.
     if (handoffProvided) shared.handoff_agent_id = handoffAgentId
+    if (supportProfile) shared.support_profile = supportProfile
     if (rawEmbeddingsKey) {
       shared.embeddings_api_key = encrypt(rawEmbeddingsKey)
     } else if (clearEmbeddingsKey) {

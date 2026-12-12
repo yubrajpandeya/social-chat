@@ -6,6 +6,8 @@
 // whether the account is on OpenAI or Anthropic.
 // ============================================================
 
+import type { SupportDepartment, SupportLanguage, SupportProfile } from './support-profile'
+
 export type AiProvider = 'openai' | 'anthropic' | 'openai_compatible'
 
 /**
@@ -20,6 +22,8 @@ export interface AiConfig {
   baseUrl: string | null
   apiKey: string
   systemPrompt: string | null
+  workspaceName?: string
+  supportProfile?: SupportProfile
   isActive: boolean
   autoReplyEnabled: boolean
   autoReplyMaxPerConversation: number
@@ -62,6 +66,8 @@ export interface GenerateResult {
   text: string
   /** True when the model asked to hand off to a human (auto-reply mode). */
   handoff: boolean
+  handoffDepartment?: SupportDepartment
+  handoffLanguage?: SupportLanguage
   /** Provider token usage for this call, or null when unavailable. */
   usage: AiUsage | null
 }

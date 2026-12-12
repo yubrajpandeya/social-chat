@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
+import { dispatchChannelAiReply } from '@/lib/ai/channel-reply';
 import { matchesWidgetOrigin } from '@/lib/brand';
 import { supabaseAdmin } from '@/lib/flows/admin-client';
 import { checkRateLimit, getClientIp } from '@/lib/rate-limit';
@@ -94,13 +95,15 @@ export async function POST(request: Request, context: WidgetContext) {
         { error: 'Please wait and try again.' },
         { headers, status: 429 }
       );
-    const { error } = await db.rpc('receive_channel_text', {
+    const inboundId = `website:${payload.id}`;
+    const receivedAt = new Date().toISOString();
+    const { data: inserted, error } = await db.rpc('receive_channel_text', {
       p_channel_id: channel.id,
       p_recipient_id: recipient,
       p_display_name: name || 'Website visitor',
-      p_external_message_id: `website:${payload.id}`,
+      p_external_message_id: inboundId,
       p_text: text,
-      p_received_at: new Date().toISOString(),
+      p_received_at: receivedAt,
     });
     if (error) {
       console.error('[website chat] inbox write failed:', error.code);
@@ -109,6 +112,7 @@ export async function POST(request: Request, context: WidgetContext) {
         { headers, status: 503 }
       );
     }
+    if (inserted === true) after(() => dispatchChannelAiReply({ channelId: channel.id, kind: 'website_chat', recipient, inboundId, receivedAt }));
     return NextResponse.json({ received: true }, { headers });
   }
   if (payload.action !== 'history')

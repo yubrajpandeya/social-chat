@@ -26,6 +26,8 @@ import {
 } from '@/components/ui/select';
 import { SettingsPanelHead } from './settings-panel-head';
 import { AiKnowledgeCard } from './ai-knowledge';
+import { AiSupportProfile } from './ai-support-profile';
+import { cleanSupportProfile, type SupportProfile } from '@/lib/ai/support-profile';
 import {
   AI_PROVIDER_DEFAULT_MODEL,
   SIPALU_ONE_BASE_URL,
@@ -56,6 +58,11 @@ const KEY_PLACEHOLDER: Record<AiProvider, string> = {
 };
 
 export function AiConfig() {
+  const { accountId } = useAuth();
+  return <AiConfigForm key={accountId} />;
+}
+
+function AiConfigForm() {
   const { accountId, accountRole, profileLoading } = useAuth();
   const canEdit = accountRole ? canEditSettings(accountRole) : false;
   const t = useTranslations('Settings.aiConfig');
@@ -77,6 +84,7 @@ export function AiConfig() {
   const [embeddingsKeyEdited, setEmbeddingsKeyEdited] = useState(false);
   const [hasStoredEmbeddingsKey, setHasStoredEmbeddingsKey] = useState(false);
   const [systemPrompt, setSystemPrompt] = useState('');
+  const [supportProfile, setSupportProfile] = useState<SupportProfile>({});
   const [isActive, setIsActive] = useState(false);
   const [autoReplyEnabled, setAutoReplyEnabled] = useState(false);
   const [maxPerConversation, setMaxPerConversation] = useState(3);
@@ -105,6 +113,7 @@ export function AiConfig() {
         setModel(data.model);
         setBaseUrl(data.base_url ?? '');
         setSystemPrompt(data.system_prompt ?? '');
+        setSupportProfile(cleanSupportProfile(data.support_profile));
         setIsActive(data.is_active);
         setAutoReplyEnabled(data.auto_reply_enabled);
         setMaxPerConversation(data.auto_reply_max_per_conversation ?? 3);
@@ -121,7 +130,7 @@ export function AiConfig() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     if (!accountId || loadedAccountIdRef.current === accountId) return;
@@ -170,6 +179,7 @@ export function AiConfig() {
     api_key: keyPayload(),
     embeddings_api_key: embeddingsKeyPayload(),
     system_prompt: systemPrompt.trim() || null,
+    support_profile: supportProfile,
     is_active: isActive,
     auto_reply_enabled: autoReplyEnabled,
     auto_reply_max_per_conversation: maxPerConversation,
@@ -252,6 +262,7 @@ export function AiConfig() {
         setIsActive(false);
         setAutoReplyEnabled(false);
         setSystemPrompt('');
+        setSupportProfile({});
         setHandoffAgentId('');
       } else {
         const data = await res.json();
@@ -540,6 +551,8 @@ export function AiConfig() {
             </div>
           </CardContent>
         </Card>
+
+        <AiSupportProfile profile={supportProfile} setProfile={setSupportProfile} members={members} disabled={disabled} />
 
         <AiKnowledgeCard
           accountId={accountId}

@@ -14,6 +14,7 @@ interface FakeState {
   fts: { id: string; content: string }[]
   chunkCount: number
   rpcCalls: string[]
+  queries: { p_account_id: string; p_query: string }[]
   inserted: Record<string, unknown>[] | null
   deletedIds: string[] | null
   existingChunkIds: string[]
@@ -27,6 +28,7 @@ function makeDb() {
     fts: [],
     chunkCount: 5, // account has a non-empty KB by default
     rpcCalls: [],
+    queries: [],
     inserted: null,
     deletedIds: null,
     existingChunkIds: ['old-1', 'old-2'],
@@ -34,12 +36,14 @@ function makeDb() {
     insertError: null,
   }
   const db = {
-    rpc: (name: string) => {
+    rpc: (name: string, args: { p_account_id: string; p_query: string }) => {
       state.rpcCalls.push(name)
       if (name === 'match_ai_knowledge_semantic')
         return Promise.resolve({ data: state.semantic, error: null })
-      if (name === 'match_ai_knowledge_fts')
+      if (name === 'match_ai_knowledge_fts') {
+        state.queries.push(args)
         return Promise.resolve({ data: state.fts, error: null })
+      }
       return Promise.resolve({ data: null, error: null })
     },
     from: () => ({
@@ -133,6 +137,15 @@ describe('retrieveKnowledge', () => {
     expect(state.rpcCalls).toEqual([
       'match_ai_knowledge_semantic',
       'match_ai_knowledge_fts',
+    ])
+  })
+
+  it('uses a domain search term for a Nepali query and scopes every lookup to the workspace', async () => {
+    const { db, state } = makeDb()
+    await retrieveKnowledge(db, 'nepal-host', { embeddingsApiKey: null }, 'मलाई डोमेन चाहिएको छ।')
+    expect(state.queries).toEqual([
+      expect.objectContaining({ p_account_id: 'nepal-host', p_query: 'मलाई डोमेन चाहिएको छ।' }),
+      expect.objectContaining({ p_account_id: 'nepal-host', p_query: 'domain' }),
     ])
   })
 })

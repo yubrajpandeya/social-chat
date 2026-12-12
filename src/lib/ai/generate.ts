@@ -5,10 +5,17 @@ import {
   type ChatMessage,
   type GenerateResult,
 } from './types'
-import { HANDOFF_SENTINEL, aiRequestTimeoutMs } from './defaults'
+import { aiRequestTimeoutMs } from './defaults'
+import type { SupportDepartment, SupportLanguage } from './support-profile'
 import { generateOpenAi } from './providers/openai'
 import { generateOpenAiCompatible } from './providers/openai-compatible'
 import { generateAnthropic } from './providers/anthropic'
+
+const HANDOFF_MARKER = /\[\[\s*HANDOFF(?:\s*:[^\]\r\n]*)?\s*\]\]/gi
+
+export function stripHandoffMarkers(text: string): string {
+  return text.replace(HANDOFF_MARKER, '').trim()
+}
 
 export interface GenerateArgs {
   config: AiConfig
@@ -67,7 +74,14 @@ export function parseGeneration(
   raw: string,
   usage: AiUsage | null = null,
 ): GenerateResult {
-  const handoff = raw.includes(HANDOFF_SENTINEL)
-  const text = raw.split(HANDOFF_SENTINEL).join('').trim()
-  return { text, handoff, usage }
+  const first = raw.match(HANDOFF_MARKER)?.[0]
+  const target = first?.match(/^\[\[HANDOFF:(technical|billing|sales|general):(en|ne|roman-ne)\]\]$/i)
+  const text = stripHandoffMarkers(raw)
+  return {
+    text, handoff: Boolean(first), usage,
+    ...(target ? {
+      handoffDepartment: target[1].toLowerCase() as SupportDepartment,
+      handoffLanguage: target[2].toLowerCase() as SupportLanguage,
+    } : {}),
+  }
 }
