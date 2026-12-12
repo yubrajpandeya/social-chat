@@ -5,9 +5,10 @@ The production layout uses the app checkout at `/var/www/wacrm`, self-hosted Sup
 ## Staging
 
 1. Clone the candidate revision into a staging checkout. Restore an authorized staging copy of the production database and storage. Use separate provider credentials.
-2. Verify that the database migration history matches the repository before applying migrations 070 through 074. Run the Supabase migration workflow and the [channel database checks](../supabase/ci/channel-checks.sql).
+2. Verify that database migration history matches the repository. From a database at 074, apply 075 through 078 in order. Run the Supabase migration workflow, the [channel database checks](../supabase/ci/channel-checks.sql) and the [Meta database checks](../supabase/ci/meta-checks.sql).
 3. Confirm the old WhatsApp number, messages, templates, media and invites still work. Send separate messages from the same customer to two authorized WhatsApp test lines and verify both reply routes.
 4. Test agent, viewer and administrator roles. Verify Telegram retries, widget sessions across two browsers, WHMCS results and the Sipalu playground. Check report counts against known records.
+5. Run the [Meta launch checklist](meta-messaging.md#worker-and-launch-checklist) with separate authorized provider assets. Verify that the public Supabase URL serves short-lived signed outgoing attachment URLs and that Nginx forwards the Meta webhook without re-encoding its body.
 
 ## Production
 
@@ -24,8 +25,12 @@ Set these variables in the trusted deployment shell alongside the application va
 
 Run [scripts/deploy-bisup.sh](../scripts/deploy-bisup.sh) with `bash scripts/deploy-bisup.sh --apply`. It validates required inputs, builds the checkout, stops the existing process, backs up PostgreSQL and Storage, applies migrations, restarts PM2 and checks HTTP health. The operator should then verify authenticated inbox access and provider callbacks using designated test assets.
 
+After restart, install the Meta worker schedule, check channel diagnostics, then reconnect each Meta test channel to enable its new webhook fields. Reconnect production assets only after confirming the provider configuration and test results. Keep the previous release directory and the pre-migration backup for recovery. Leave Nginx and the existing WhatsApp callback and cron jobs in place.
+
 ## Recovery and rollback
 
 If a provider setup fails, keep its traffic disabled while preserving the workspace records. Verify the callback and credential in staging before re-enabling the connection.
 
-The prior app version assumed one WhatsApp row per workspace and used broader database credential grants. Restore the previous app and matching database snapshot together if this release must be rolled back. Before restoring, capture the current database and storage as a separate snapshot and reconcile messages received after the pre-migration backup. Restoring the pre-migration snapshot can remove new changes after that point. The script retains its backup location and stops on failure without attempting an automatic destructive restore.
+To stop background imports immediately, disable the Meta worker schedule. The additive migration preserves inbox rows, encrypted credentials and other integrations. Prefer a forward fix with the schema and stored data intact. A direct return to application revision `f8a3034` with the new schema needs a compatibility release for Meta. The older send path tries to insert provider IDs from the browser role and the older webhook cannot enforce Meta pause. Keep the new Meta routes running until a compatibility release is ready.
+
+For a complete release rollback, take a fresh database and Storage snapshot first. Reconcile any messages, credential changes, customer erasures and exports after the pre-migration backup before restoring the paired application, database and Storage snapshots. Preserve the same encryption key. Reconcile Meta's provider-side app subscriptions separately, restart `bisup-chat` and verify WhatsApp and each authorized Meta account. The deployment script retains backups and stops on failure without initiating a restore.

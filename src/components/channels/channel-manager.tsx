@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { BISUP_WEBSITE } from '@/lib/brand';
+import { MetaChannelSettings } from './meta-channel-settings';
 
 interface Channel {
   id: string;
@@ -17,6 +18,7 @@ interface Channel {
   external_id: string;
   is_primary: boolean;
   connected: boolean;
+  meta_paused_at?: string | null;
 }
 
 interface Connection {
@@ -290,7 +292,7 @@ export function ChannelManager({
           {channels.map((channel) => {
             const connection = connectionById.get(channel.id);
             const status =
-              connection?.enabled === false
+              connection?.enabled === false || channel.meta_paused_at
                 ? 'Paused'
                 : channel.connected
                   ? 'Connected'
@@ -337,7 +339,8 @@ export function ChannelManager({
                       </p>
                     </div>
                   </div>
-                  {canManage && (
+                  {canManage && meta && <MetaChannelSettings channel={channel} />}
+                  {canManage && !meta && (
                     <div className="flex flex-wrap items-center gap-2">
                       {connection && (
                         <Button
@@ -361,19 +364,7 @@ export function ChannelManager({
                           {busy === channel.id ? 'Checking…' : 'Check health'}
                         </Button>
                       )}
-                      {meta ? (
-                        <form action="/api/channels/meta/oauth">
-                          <Button
-                            type="submit"
-                            name="kind"
-                            value={channel.kind}
-                            size="sm"
-                            variant="ghost"
-                          >
-                            Reconnect
-                          </Button>
-                        </form>
-                      ) : channel.is_primary ? (
+                      {channel.is_primary ? (
                         <Link
                           href="/settings?tab=whatsapp"
                           className="px-2 py-1 text-sm font-medium hover:underline"

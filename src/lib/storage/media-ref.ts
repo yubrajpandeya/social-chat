@@ -1,4 +1,4 @@
-export const PRIVATE_MEDIA_BUCKETS = ["avatars", "flow-media", "chat-media"] as const;
+export const PRIVATE_MEDIA_BUCKETS = ["avatars", "flow-media", "chat-media", "meta-media"] as const;
 
 export type MediaBucket = (typeof PRIVATE_MEDIA_BUCKETS)[number];
 
@@ -31,7 +31,7 @@ function ownerOf(bucket: MediaBucket, folder: string): MediaOwner | null {
   if (account && bucket !== "avatars") {
     return { kind: "account", id: account[1].toLowerCase() };
   }
-  if (UUID.test(folder) && bucket !== "chat-media") {
+  if (UUID.test(folder) && bucket !== "chat-media" && bucket !== "meta-media") {
     return { kind: "user", id: folder.toLowerCase() };
   }
   return null;

@@ -32,7 +32,7 @@ export default async function ChannelsPage({ searchParams }: {
   const [channels, connections, params] = await Promise.all([
     context.supabase
       .from('channels')
-      .select('id, name, kind, external_id, is_primary, connected')
+      .select('id, name, kind, external_id, is_primary, connected, meta_paused_at')
       .eq('account_id', context.accountId)
       .order('is_primary', { ascending: false })
       .order('name'),

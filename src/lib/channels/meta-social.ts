@@ -30,7 +30,7 @@ const pagePermissions = [
 ];
 const instagramPermissions = ['instagram_basic', 'instagram_manage_messages'];
 
-function requiredPermissions(kind: SocialKind) {
+export function requiredPermissions(kind: SocialKind) {
   return kind === 'instagram'
     ? [...pagePermissions, ...instagramPermissions]
     : pagePermissions;
@@ -40,7 +40,7 @@ export function isSocialKind(value: unknown): value is SocialKind {
   return value === 'messenger' || value === 'instagram';
 }
 
-function numericId(value: unknown): value is string {
+export function numericId(value: unknown): value is string {
   return typeof value === 'string' && /^\d{1,30}$/.test(value);
 }
 
@@ -116,33 +116,60 @@ export function socialLoginUrl(
   return url;
 }
 
-class MetaGraphError extends Error {
-  constructor(readonly code?: number) {
+export class MetaGraphError extends Error {
+  constructor(
+    readonly code?: number,
+    readonly status?: number,
+    readonly retryAfter?: number,
+    readonly transient?: boolean
+  ) {
     super('Meta rejected the request or could not be reached.');
+  }
+
+  get retryable() {
+    return this.transient || this.status === 429 || (this.status ?? 500) >= 500 ||
+      [1, 2, 4, 17, 32, 341, 613, 80001, 80002, 80006].includes(this.code ?? 0);
   }
 }
 
-async function graph<T>(
+function backoffSeconds(headers: Headers) {
+  const value = headers.get('retry-after');
+  const direct = value && (Number.isFinite(Number(value)) ? Number(value) : (Date.parse(value) - Date.now()) / 1000);
+  if (typeof direct === 'number' && direct > 0) return Math.ceil(direct);
+  try {
+    const usage: Record<string, { estimated_time_to_regain_access?: number }[]> =
+      JSON.parse(headers.get('x-business-use-case-usage') ?? '{}');
+    const minutes = Math.max(0, ...Object.values(usage).flatMap(entries =>
+      entries.map(item => Number(item.estimated_time_to_regain_access) || 0)));
+    return minutes ? Math.ceil(minutes * 60) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function graph<T>(
   path: string,
   {
     query = {},
     token,
     body,
+    method = body ? 'POST' : 'GET',
     signal = AbortSignal.timeout(8_000),
   }: {
     query?: Record<string, string>;
     token?: string;
     body?: Record<string, unknown>;
+    method?: 'GET' | 'POST' | 'DELETE';
     signal?: AbortSignal;
   } = {}
 ): Promise<T> {
   const url = new URL(`https://graph.facebook.com/${metaVersion()}/${path}`);
   url.search = new URLSearchParams(query).toString();
-  let result: Response;
+  let result: Response | undefined;
   let value;
   try {
     result = await fetch(url, {
-      method: body ? 'POST' : 'GET',
+      method,
       headers: {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...(body ? { 'Content-Type': 'application/json' } : {}),
@@ -154,11 +181,14 @@ async function graph<T>(
     });
     value = await result.json();
   } catch {
-    throw new MetaGraphError();
+    throw new MetaGraphError(undefined, result?.status, result && backoffSeconds(result.headers), true);
   }
   if (!result.ok || !value || value.error)
     throw new MetaGraphError(
-      typeof value?.error?.code === 'number' ? value.error.code : undefined
+      typeof value?.error?.code === 'number' ? value.error.code : undefined,
+      result.status,
+      backoffSeconds(result.headers),
+      value?.error?.is_transient === true
     );
   return value as T;
 }
@@ -170,10 +200,12 @@ type Page = {
   instagram_business_account?: { id?: string; username?: string };
 };
 
-type TokenGrant = {
+export type TokenGrant = {
   app_id?: string;
   is_valid?: boolean;
   scopes?: string[];
+  expires_at?: number;
+  data_access_expires_at?: number;
   granular_scopes?: { scope: string; target_ids?: (string | number)[] | null }[];
 };
 
@@ -346,28 +378,53 @@ export async function eligibleSocialAssets(
   return { assets: [], issue: hasInstagramLink ? 'instagram_access' : 'instagram_linkage' };
 }
 
+export const socialWebhookFields = {
+  messenger: ['messages', 'message_echoes', 'message_deliveries', 'message_reads', 'message_edits', 'message_reactions'],
+  instagram: ['messages', 'messaging_seen', 'message_edit', 'message_reactions'],
+};
+
 export async function subscribeSocialAsset(
   kind: SocialKind,
   asset: SocialAsset
 ) {
   const id = kind === 'instagram' ? asset.externalId : asset.pageId;
   if (!numericId(id)) throw new Error('Invalid Meta asset ID.');
-  const result = await graph<{ success?: boolean | string }>(
-    `${id}/subscribed_apps`,
-    {
-      token: asset.accessToken,
-      body: { subscribed_fields: 'messages' },
-    }
-  );
-  if (result.success !== true && result.success !== 'true')
-    throw new Error('Meta did not confirm the webhook subscription.');
+  async function subscribe(node: string, fields: string[]) {
+    const result = await graph<{ success?: boolean | string }>(`${node}/subscribed_apps`, {
+      token: asset.accessToken, body: { subscribed_fields: fields.join(',') },
+    });
+    if (result.success !== true && result.success !== 'true')
+      throw new Error('Meta did not confirm the webhook subscription.');
+  }
+  if (kind === 'instagram') {
+    const page = await socialSubscription(asset.pageId, asset.accessToken);
+    if (!page) await subscribe(asset.pageId, ['messages']);
+  }
+  await subscribe(id, socialWebhookFields[kind]);
 }
 
-export async function sendSocialText(args: {
+export async function socialSubscription(id: string, token: string) {
+  if (!numericId(id)) throw new Error('Invalid Meta asset ID.');
+  const { data } = await graph<{ data?: { id?: string; subscribed_fields?: string[] }[] }>(
+    `${id}/subscribed_apps`, { token }
+  );
+  return data?.find(({ id }) => id === process.env.META_SOCIAL_APP_ID) ?? null;
+}
+
+export async function unsubscribeSocialAsset(id: string, token: string) {
+  if (!numericId(id)) throw new Error('Invalid Meta asset ID.');
+  const response = await graph<{ success?: boolean | string }>(`${id}/subscribed_apps`, { token, method: 'DELETE' });
+  if (response.success !== true && response.success !== 'true')
+    throw new Error('Meta did not confirm webhook removal.');
+}
+
+export async function sendSocialMessage(args: {
   pageId: string;
   token: string;
   recipient: string;
-  text: string;
+  text?: string;
+  replyMid?: string;
+  media?: { type: 'image' | 'audio' | 'video' | 'file'; url: string };
 }) {
   if (!numericId(args.pageId) || !numericId(args.recipient))
     throw new Error('Invalid Meta routing identity.');
@@ -378,7 +435,10 @@ export async function sendSocialText(args: {
       body: {
         recipient: { id: args.recipient },
         messaging_type: 'RESPONSE',
-        message: { text: args.text },
+        message: args.media
+          ? { attachment: { type: args.media.type, payload: { url: args.media.url } } }
+          : { text: args.text },
+        ...(args.replyMid ? { reply_to: { mid: args.replyMid } } : {}),
       },
     }
   );
@@ -387,91 +447,22 @@ export async function sendSocialText(args: {
   return result.message_id;
 }
 
+export async function sendSocialReaction(args: {
+  pageId: string; token: string; recipient: string; mid: string; emoji: string | null;
+}) {
+  if (!numericId(args.pageId) || !numericId(args.recipient))
+    throw new Error('Invalid Meta routing identity.');
+  await graph(`${args.pageId}/messages`, { token: args.token, body: {
+    recipient: { id: args.recipient },
+    sender_action: args.emoji ? 'react' : 'unreact',
+    payload: { message_id: args.mid, ...(args.emoji ? { reaction: args.emoji } : {}) },
+  } });
+}
+
 export function socialReplyWindowOpen(
   lastInboundAt: string | null | undefined,
   now = Date.now()
 ) {
   const inbound = Date.parse(lastInboundAt ?? '');
   return inbound <= now && now - inbound < 24 * 60 * 60 * 1000;
-}
-
-interface MetaMessageEvent {
-  sender?: { id?: string };
-  recipient?: { id?: string };
-  timestamp?: number;
-  message?: {
-    mid?: string;
-    text?: string;
-    is_echo?: boolean;
-    is_self?: boolean;
-    is_deleted?: boolean;
-    is_unsupported?: boolean;
-  };
-}
-
-export function parseSocialTextEvents(payload: unknown) {
-  if (!payload || typeof payload !== 'object') return [];
-  const { object, entry } = payload as { object?: string; entry?: unknown };
-  const kind =
-    object === 'page'
-      ? 'messenger'
-      : object === 'instagram'
-        ? 'instagram'
-        : null;
-  if (!kind || !Array.isArray(entry)) return [];
-  return entry.flatMap(
-    (
-      item: {
-        id?: string;
-        messaging?: MetaMessageEvent[];
-        changes?: { field?: string; value?: MetaMessageEvent }[];
-      } | null
-    ) => {
-      if (!item || !numericId(item.id)) return [];
-      const externalId = item.id;
-      const incoming = Array.isArray(item.messaging)
-        ? item.messaging
-        : Array.isArray(item.changes)
-          ? item.changes
-              .filter((c) => c?.field === 'messages')
-              .map((c) => c.value)
-          : [];
-      return incoming.flatMap((event) => {
-        const message = event?.message;
-        const sender = event?.sender?.id;
-        const time = event?.timestamp;
-        if (
-          !message ||
-          message.is_echo ||
-          message.is_self ||
-          message.is_deleted ||
-          message.is_unsupported ||
-          event?.recipient?.id !== externalId ||
-          !numericId(sender) ||
-          sender === externalId ||
-          typeof message.mid !== 'string' ||
-          !message.mid ||
-          message.mid.length > 200 ||
-          typeof message.text !== 'string' ||
-          !message.text.trim() ||
-          message.text.length > 16_384 ||
-          !time ||
-          !Number.isSafeInteger(time) ||
-          time < 1 ||
-          time > Date.now() + 5 * 60_000
-        )
-          return [];
-        return [
-          {
-            kind,
-            externalId,
-            recipient: sender,
-            messageId: `${kind}:${message.mid}`,
-            text: message.text,
-            receivedAt: new Date(time).toISOString(),
-          },
-        ];
-      });
-    }
-  );
 }

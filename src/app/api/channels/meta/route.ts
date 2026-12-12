@@ -4,6 +4,11 @@ import { supabaseAdmin } from '@/lib/flows/admin-client';
 import { decrypt, encrypt } from '@/lib/whatsapp/encryption';
 import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit';
 import {
+  MetaChannelError,
+  metaChannel,
+  withPageOperation,
+} from '@/lib/channels/meta-management';
+import {
   isSocialKind,
   subscribeSocialAsset,
   type SocialAsset,
@@ -15,7 +20,7 @@ async function loadGrant(accountId: string, userId: string, session: unknown) {
   if (typeof session !== 'string' || !uuid.test(session)) return null;
   const { data, error } = await supabaseAdmin()
     .from('meta_channel_grants')
-    .select('kind, encrypted_assets')
+    .select('kind, encrypted_assets, reconnect_channel_id')
     .eq('id', session)
     .eq('account_id', accountId)
     .eq('user_id', userId)
@@ -25,6 +30,7 @@ async function loadGrant(accountId: string, userId: string, session: unknown) {
   if (!data || !isSocialKind(data.kind)) return null;
   return {
     kind: data.kind,
+    reconnect: data.reconnect_channel_id as string | null,
     assets: JSON.parse(decrypt(data.encrypted_assets)) as SocialAsset[],
   };
 }
@@ -72,69 +78,86 @@ export async function POST(request: Request) {
       );
 
     const db = supabaseAdmin();
-    const { error: reserveError } = await db.from('channels').upsert(
-      {
-        account_id: accountId,
-        kind: grant.kind,
-        external_id: asset.externalId,
-        meta_page_id: asset.pageId,
-        name: asset.name,
-      },
-      { onConflict: 'account_id,kind,external_id', ignoreDuplicates: true }
-    );
-    if (reserveError?.code === '23505') {
-      return NextResponse.json(
-        { error: 'This Meta account belongs to another workspace.' },
-        { status: 409 }
-      );
-    }
-    if (reserveError) return toErrorResponse(reserveError);
-    const { data: channel, error: channelError } = await db
-      .from('channels')
-      .select('id, meta_page_id')
-      .eq('account_id', accountId)
-      .eq('kind', grant.kind)
-      .eq('external_id', asset.externalId)
-      .single();
-    if (channelError || !channel) return toErrorResponse(channelError);
-    if (channel.meta_page_id !== asset.pageId) {
-      return NextResponse.json(
+    return await withPageOperation(db, asset.pageId, async (lease) => {
+      if (!(await loadGrant(accountId, userId, body.session)))
+        return NextResponse.json(
+          { error: 'This Meta connection session has expired.' },
+          { status: 409 }
+        );
+      if (grant.reconnect) {
+        const original = await metaChannel(db, grant.reconnect, accountId);
+        if (
+          original?.external_id !== asset.externalId ||
+          original.kind !== grant.kind
+        )
+          return NextResponse.json(
+            { error: 'Reconnect the original Meta account.' },
+            { status: 409 }
+          );
+      }
+      const { error: reserveError } = await db.from('channels').upsert(
         {
-          error:
-            'The Instagram account is linked to a different Page. Review the existing connection before moving it.',
+          account_id: accountId,
+          kind: grant.kind,
+          external_id: asset.externalId,
+          meta_page_id: asset.pageId,
+          name: asset.name,
         },
-        { status: 409 }
+        { onConflict: 'account_id,kind,external_id', ignoreDuplicates: true }
       );
-    }
-    try {
-      await subscribeSocialAsset(grant.kind, asset);
-    } catch {
-      return NextResponse.json(
-        {
-          error:
-            'Meta could not subscribe this asset to the webhook. Check the app and Page permissions.',
-        },
-        { status: 502 }
-      );
-    }
-    const { error: credentialError } = await db
-      .from('channel_credentials')
-      .upsert(
-        {
-          channel_id: channel.id,
-          access_token: encrypt(asset.accessToken),
-        },
-        { onConflict: 'channel_id' }
-      );
-    if (credentialError) return toErrorResponse(credentialError);
-    const { error } = await db
-      .from('channels')
-      .update({ connected: true, name: asset.name })
-      .eq('id', channel.id)
-      .eq('account_id', accountId);
-    if (error) return toErrorResponse(error);
-    return NextResponse.json({ id: channel.id, connected: true });
+      if (reserveError?.code === '23505') {
+        return NextResponse.json(
+          { error: 'This Meta account belongs to another workspace.' },
+          { status: 409 }
+        );
+      }
+      if (reserveError) return toErrorResponse(reserveError);
+      const { data: channel, error: channelError } = await db
+        .from('channels')
+        .select('id, meta_page_id')
+        .eq('account_id', accountId)
+        .eq('kind', grant.kind)
+        .eq('external_id', asset.externalId)
+        .single();
+      if (channelError || !channel) return toErrorResponse(channelError);
+      if (channel.meta_page_id !== asset.pageId) {
+        return NextResponse.json(
+          {
+            error:
+              'The Instagram account is linked to a different Page. Review the existing connection before moving it.',
+          },
+          { status: 409 }
+        );
+      }
+      try {
+        await subscribeSocialAsset(grant.kind, asset);
+      } catch {
+        return NextResponse.json(
+          {
+            error:
+              'Meta could not subscribe this asset to the webhook. Check the app and Page permissions.',
+          },
+          { status: 502 }
+        );
+      }
+      const { error } = await db.rpc('finish_meta_channel_connection', {
+        p_account_id: accountId,
+        p_channel_id: channel.id,
+        p_lease_id: lease,
+        p_actor_id: userId,
+        p_name: asset.name,
+        p_token: encrypt(asset.accessToken),
+        p_grant_id: body.session,
+      });
+      if (error) return toErrorResponse(error);
+      return NextResponse.json({ id: channel.id, connected: true });
+    });
   } catch (error) {
+    if (error instanceof MetaChannelError)
+      return NextResponse.json(
+        { error: error.message },
+        { status: error.status }
+      );
     return toErrorResponse(error);
   }
 }

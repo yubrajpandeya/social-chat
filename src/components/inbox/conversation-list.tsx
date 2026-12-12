@@ -25,12 +25,17 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { GatedButton } from "@/components/ui/gated-button";
 import { useCan } from "@/hooks/use-can";
+import { ContactAvatar, customerIdentity, inboxPlatforms, platformDetails } from "./contact-avatar";
+import { toast } from "sonner";
+
+const CONVERSATION_PAGE_SIZE = 150;
 
 interface ConversationListProps {
   activeConversationId: string | null;
   onSelect: (conversation: Conversation) => void;
   conversations: Conversation[];
   onConversationsLoaded: (conversations: Conversation[]) => void;
+  onOlderConversationsLoaded: (conversations: Conversation[]) => void;
   /**
    * Increment to force the fetch effect below to refire. The parent
    * bumps this on realtime reconnect / tab visibility → visible so the
@@ -54,6 +59,7 @@ export function ConversationList({
   onSelect,
   conversations,
   onConversationsLoaded,
+  onOlderConversationsLoaded,
   resyncToken = 0,
   initialFilter = "all",
   onNewConversation,
@@ -76,6 +82,8 @@ export function ConversationList({
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<InboxFilter>(initialFilter);
   const [selectedChannel, setSelectedChannel] = useState("");
+  const [workspaceChannels, setWorkspaceChannels] = useState<{ id: string; name: string; kind: string }[]>([]);
+  const [agents, setAgents] = useState<Record<string, string>>({});
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -83,6 +91,9 @@ export function ConversationList({
     return () => window.clearInterval(id);
   }, []);
   const [loading, setLoading] = useState(true);
+  const [cursor, setCursor] = useState<Pick<Conversation, "id" | "last_message_at"> | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const pagingGeneration = useRef(0);
   // Contact-based filters (issue #272). Tags use OR logic (a conversation
   // matches if its contact carries any selected tag), consistent with
   // Broadcast audience filtering. Company is an exact match on the field.
@@ -110,12 +121,15 @@ export function ConversationList({
   useEffect(() => {
     const supabase = createClient();
     let cancelled = false;
+    pagingGeneration.current++;
 
     (async () => {
       const { data, error } = await supabase
         .from("conversations")
         .select(CONVERSATION_SELECT)
-        .order("last_message_at", { ascending: false });
+        .order("last_message_at", { ascending: false, nullsFirst: false })
+        .order("id", { ascending: false })
+        .limit(CONVERSATION_PAGE_SIZE);
 
       if (cancelled) return;
 
@@ -131,7 +145,9 @@ export function ConversationList({
         return;
       }
 
-      onConversationsLoadedRef.current(normalizeConversations(data ?? []));
+      const page = normalizeConversations(data ?? []);
+      setCursor(page.length === CONVERSATION_PAGE_SIZE ? page.at(-1) ?? null : null);
+      onConversationsLoadedRef.current(page);
       setLoading(false);
     })();
 
@@ -141,6 +157,47 @@ export function ConversationList({
     // `resyncToken` is included so the parent can force a refetch when
     // the realtime channel reconnects or the tab regains focus — catches
     // up on any events sent while the WS was disconnected or throttled.
+  }, [resyncToken]);
+
+  async function loadOlderConversations() {
+    if (!cursor || loadingOlder) return;
+    const generation = pagingGeneration.current;
+    setLoadingOlder(true);
+    try {
+      let query = createClient().from("conversations").select(CONVERSATION_SELECT)
+        .order("last_message_at", { ascending: false, nullsFirst: false })
+        .order("id", { ascending: false }).limit(CONVERSATION_PAGE_SIZE);
+      if (cursor.last_message_at) {
+        const at = cursor.last_message_at;
+        query = query.or(`last_message_at.lt.${at},and(last_message_at.eq.${at},id.lt.${cursor.id}),last_message_at.is.null`);
+      } else {
+        query = query.is("last_message_at", null).lt("id", cursor.id);
+      }
+      const { data, error } = await query;
+      if (error) throw error;
+      if (pagingGeneration.current !== generation) return;
+      const page = normalizeConversations(data ?? []);
+      onOlderConversationsLoaded(page);
+      setCursor(page.length === CONVERSATION_PAGE_SIZE ? page.at(-1) ?? null : null);
+    } catch {
+      toast.error("Could not load older conversations.");
+    } finally {
+      setLoadingOlder(false);
+    }
+  }
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const supabase = createClient();
+    void Promise.all([
+      supabase.from("channels").select("id,name,kind").order("name").abortSignal(controller.signal),
+      supabase.from("profiles").select("user_id,full_name").abortSignal(controller.signal),
+    ]).then(([accounts, people]) => {
+      if (controller.signal.aborted) return;
+      if (accounts.data) setWorkspaceChannels(accounts.data);
+      if (people.data) setAgents(Object.fromEntries(people.data.map(person => [person.user_id, person.full_name])));
+    });
+    return () => controller.abort();
   }, [resyncToken]);
 
   // Tag definitions for the filter picker — loaded once so labels/colours
@@ -176,16 +233,18 @@ export function ConversationList({
   }, [tags]);
 
   const channels = useMemo(() => {
-    const byId = new Map<string, string>();
+    const byId = new Map(workspaceChannels.map(channel => [channel.id, channel]));
     for (const { channel } of conversations) {
-      if (channel) byId.set(channel.id, channel.name);
+      if (channel) byId.set(channel.id, channel);
     }
-    return Array.from(byId).sort((a, b) => a[1].localeCompare(b[1]));
-  }, [conversations]);
+    return Array.from(byId.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [conversations, workspaceChannels]);
 
   const filtered = useMemo(() => {
     let result = applyInboxFilter(conversations, filter, now);
-    if (selectedChannel) result = result.filter((c) => c.channel_id === selectedChannel);
+    if (selectedChannel.startsWith("platform:")) {
+      result = result.filter(c => c.channel?.kind === selectedChannel.slice("platform:".length));
+    } else if (selectedChannel) result = result.filter(c => c.channel_id === selectedChannel);
 
     // Contact-based filters (tags via OR logic, exact company match).
     if (selectedTagIds.length > 0 || selectedCompany !== null) {
@@ -200,7 +259,7 @@ export function ConversationList({
     if (search.trim()) {
       const q = search.toLowerCase();
       result = result.filter((c) => {
-        const name = c.contact?.name?.toLowerCase() ?? "";
+        const name = [c.contact?.name, c.contact?.meta_username, c.channel?.name].filter(Boolean).join(" ").toLowerCase();
         const phone = c.contact?.phone?.toLowerCase() ?? "";
         const lastMsg = c.last_message_text?.toLowerCase() ?? "";
         return name.includes(q) || phone.includes(q) || lastMsg.includes(q);
@@ -299,17 +358,23 @@ export function ConversationList({
             </DropdownMenuContent>
           </DropdownMenu>
 
-          {channels.length > 1 && (
-            <select
+          <select
               aria-label={t("channel")}
               className="h-7 max-w-44 rounded-md bg-transparent px-2 text-xs text-muted-foreground hover:bg-muted"
               value={selectedChannel}
               onChange={(event) => setSelectedChannel(event.target.value)}
             >
               <option value="">{t("allChannels")}</option>
-              {channels.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-            </select>
-          )}
+              <optgroup label="Platforms">
+                {Object.entries(inboxPlatforms).map(([kind, { label }]) =>
+                  <option key={kind} value={`platform:${kind}`}>{label}</option>)}
+              </optgroup>
+              {!!channels.length && <optgroup label="Connected accounts">
+                {channels.map(({ id, name, kind }) => <option key={id} value={id}>
+                  {name} · {platformDetails(kind)?.label ?? kind}
+                </option>)}
+              </optgroup>}
+          </select>
 
           {tags.length > 0 && (
             <DropdownMenu>
@@ -462,10 +527,17 @@ export function ConversationList({
                 isActive={conv.id === activeConversationId}
                 onSelect={handleSelect}
                 t={t}
+                assignee={conv.assigned_agent_id ? agents[conv.assigned_agent_id] ?? "Assigned" : undefined}
               />
             ))}
           </div>
         )}
+        {!loading && cursor && <div className="flex justify-center py-3">
+          <button type="button" className="rounded-md border px-3 py-1.5 text-xs hover:bg-muted"
+            disabled={loadingOlder} onClick={() => void loadOlderConversations()}>
+            {loadingOlder ? "Loading conversations…" : "Load older conversations"}
+          </button>
+        </div>}
       </ScrollArea>
     </div>
   );
@@ -476,6 +548,7 @@ interface ConversationItemProps {
   isActive: boolean;
   onSelect: (conversation: Conversation) => void;
   t: ReturnType<typeof useTranslations>;
+  assignee?: string;
 }
 
 function ConversationItem({
@@ -483,11 +556,12 @@ function ConversationItem({
   isActive,
   onSelect,
   t,
+  assignee,
 }: ConversationItemProps) {
   const dateLocale = getDateLocale(useLocale());
   const contact = conversation.contact;
-  const displayName = contact?.name || contact?.phone || t("unknown");
-  const initials = displayName.charAt(0).toUpperCase();
+  const displayName = contact?.name || customerIdentity(contact) || t("unknown");
+  const platform = platformDetails(conversation.channel?.kind);
 
   const handleClick = useCallback(() => {
     onSelect(conversation);
@@ -509,16 +583,10 @@ function ConversationItem({
       )}
     >
       {/* Avatar */}
-      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-medium text-foreground">
-        {contact?.avatar_url ? (
-          <img
-            src={contact.avatar_url}
-            alt={displayName}
-            className="h-10 w-10 rounded-full object-cover"
-          />
-        ) : (
-          initials
-        )}
+      <div className="relative shrink-0">
+        <ContactAvatar contact={contact} name={displayName} className="size-10" />
+        {platform && <span className="absolute -right-1 -bottom-1 grid size-4 place-items-center rounded-full border bg-card text-primary"
+          title={platform.label}><platform.Icon className="size-2.5" aria-label={platform.label} /></span>}
       </div>
 
       {/* Content */}
@@ -548,6 +616,12 @@ function ConversationItem({
               title={conversation.status}
             />
           </div>
+        </div>
+        <div className="mt-1 flex gap-2 truncate text-[10px] text-muted-foreground">
+          <span className="capitalize">{conversation.status}</span>
+          {assignee && <span className="truncate">{assignee}</span>}
+          {conversation.priority && conversation.priority !== "normal" &&
+            <span className="font-medium capitalize text-foreground">{conversation.priority} priority</span>}
         </div>
       </div>
     </button>

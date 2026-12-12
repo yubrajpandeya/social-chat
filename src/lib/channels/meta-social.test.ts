@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   eligibleSocialAssets,
-  parseSocialTextEvents,
   socialLoginUrl,
   socialOAuthSettings,
   socialReplyWindowOpen,
 } from './meta-social';
+import { parseSocialWebhook } from './meta-messages';
 
 const message = {
   sender: { id: '1234567' },
@@ -68,7 +68,7 @@ function grant(scopes: string[], granular_scopes: { scope: string; target_ids: s
 describe('Meta social text', () => {
   it('routes a Page message by its destination asset and customer', () => {
     expect(
-      parseSocialTextEvents({
+      parseSocialWebhook({
         object: 'page',
         entry: [{ id: '8901234', messaging: [message] }],
       })
@@ -77,14 +77,13 @@ describe('Meta social text', () => {
         kind: 'messenger',
         externalId: '8901234',
         recipient: '1234567',
-        messageId: 'messenger:mid.test',
-        text: 'Hello',
+        message: { id: 'messenger:mid.test', content: 'Hello', direction: 'customer' },
       },
     ]);
   });
 
   it('accepts Instagram message changes and rejects mismatched destinations, echoes and unsupported events', () => {
-    const events = parseSocialTextEvents({
+    const events = parseSocialWebhook({
       object: 'instagram',
       entry: [
         {
@@ -110,7 +109,7 @@ describe('Meta social text', () => {
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({
       kind: 'instagram',
-      messageId: 'instagram:mid.test',
+      message: { id: 'instagram:mid.test', direction: 'customer' },
     });
   });
 

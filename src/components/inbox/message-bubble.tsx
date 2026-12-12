@@ -410,13 +410,26 @@ export function MessageBubble({
             onPrimary={isAgent}
           />
         )}
-        <MessageContent
+        {message.meta_deleted_at ? <p className="text-sm italic">Message deleted in Meta</p> : <MessageContent
           message={message}
           template={template}
           t={t}
           isAgent={isAgent}
           onOpenMedia={onOpenMedia}
-        />
+        />}
+        {!message.meta_deleted_at && message.meta_attachments?.map((attachment, index) => {
+          if (attachment.url && index === 0 && attachment.url === message.media_url) {
+            return attachment.label ? <p key={index} className="mt-1 text-xs">{attachment.label}</p> : null;
+          }
+          return <div key={index} className="mt-1 text-xs">
+            {attachment.label && <p>{attachment.label}</p>}
+            {attachment.url && <MessageContent message={{
+              ...message, content_type: attachment.kind, content_text: undefined, media_url: attachment.url,
+            }} template={null} t={t} isAgent={isAgent} />}
+            {attachment.link && <a href={attachment.link} target="_blank" rel="noreferrer" className="underline">Open in Meta</a>}
+            {!attachment.url && !attachment.link && <span className="opacity-75">{attachment.unavailable ? 'Attachment unavailable' : 'Saving attachment…'}</span>}
+          </div>;
+        })}
         <div
           className={cn(
             "mt-1 flex items-center gap-1",
@@ -446,7 +459,7 @@ export function MessageBubble({
               isAgent ? "text-primary-foreground/70" : "text-muted-foreground",
             )}
           >
-            {time}{message.is_historical && ` · ${t("imported")}`}
+            {time}{message.is_historical && ` · ${t("imported")}`}{message.meta_changed_at && !message.meta_deleted_at && " · Edited"}
           </span>
           {isAgent && !message.is_historical && <StatusIcon status={message.status} title={failure} />}
         </div>
@@ -459,7 +472,7 @@ export function MessageBubble({
           {t("notDelivered")}: {failure}
         </p>
       )}
-      {reactions && reactions.length > 0 && onToggleReaction && (
+      {reactions && reactions.length > 0 && (
         <MessageReactions
           reactions={reactions}
           onToggle={onToggleReaction}

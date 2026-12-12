@@ -97,6 +97,7 @@ export interface UploadAccountMediaResult {
 export async function uploadAccountMedia(
   bucket: MediaBucket,
   file: File,
+  onProgress?: (percent: number) => void,
 ): Promise<UploadAccountMediaResult> {
   const supabase = createClient();
 
@@ -121,6 +122,36 @@ export async function uploadAccountMedia(
   }
 
   const path = buildMediaPath(profile.account_id as string, file.name);
+  if (onProgress) {
+    const { data: { session }, error } = await supabase.auth.getSession();
+    if (error || !session || session.user.id !== user.id) throw new Error(t("upload.notSignedIn"));
+    const origin = process.env.NEXT_PUBLIC_SUPABASE_URL!.replace(/\/$/, "");
+    const objectPath = [bucket, ...path.split("/")].map(encodeURIComponent).join("/");
+    await new Promise<void>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", `${origin}/storage/v1/object/${objectPath}`);
+      xhr.timeout = 90_000;
+      xhr.setRequestHeader("apikey", process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!);
+      xhr.setRequestHeader("Authorization", `Bearer ${session.access_token}`);
+      xhr.setRequestHeader("x-upsert", "false");
+      xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+      xhr.setRequestHeader("Cache-Control", "max-age=3600");
+      xhr.upload.onprogress = event => {
+        if (event.lengthComputable && event.total > 0) onProgress(Math.min(99, Math.round(100 * event.loaded / event.total)));
+      };
+      const fail = () => reject(new Error(`Storage could not save the attachment${xhr.status ? ` (HTTP ${xhr.status})` : ""}.`));
+      xhr.onerror = fail;
+      xhr.ontimeout = fail;
+      xhr.onabort = fail;
+      xhr.onload = () => {
+        if (xhr.status < 200 || xhr.status >= 300) return fail();
+        onProgress(100);
+        resolve();
+      };
+      xhr.send(file);
+    });
+    return { mediaUrl: mediaProxyUrl(bucket, path), path };
+  }
   const { error: upErr } = await supabase.storage.from(bucket).upload(path, file, {
     cacheControl: "3600",
     upsert: false,

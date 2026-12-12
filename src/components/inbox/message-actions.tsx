@@ -19,7 +19,7 @@ const QUICK_EMOJIS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 
 interface MessageActionsProps {
   message: Message;
-  onReply: () => void;
+  onReply?: () => void;
   onReact?: (emoji: string) => void;
   children: ReactNode;
 }
@@ -81,7 +81,7 @@ export function MessageActions({
   };
 
   const handleReply = () => {
-    onReply();
+    onReply?.();
     setTouchOpen(false);
   };
 
@@ -140,22 +140,22 @@ export function MessageActions({
             ))}
           </PopoverContent>
         </Popover>}
-        <button
+        {onReply && <button
           type="button"
           onClick={handleReply}
           className="flex h-5 w-5 items-center justify-center rounded-full text-popover-foreground hover:bg-muted hover:text-foreground"
           aria-label={t("reply")}
         >
           <CornerUpLeft className="h-3.5 w-3.5" />
-        </button>
-        <button
+        </button>}
+        {message.content_text && <button
           type="button"
           onClick={handleCopy}
           className="flex h-5 w-5 items-center justify-center rounded-full text-popover-foreground hover:bg-muted hover:text-foreground"
           aria-label={t("copyText")}
         >
           <Copy className="h-3.5 w-3.5" />
-        </button>
+        </button>}
       </div>
       </div>
     </div>

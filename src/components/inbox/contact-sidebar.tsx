@@ -1,17 +1,16 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
 import { canSendMessages } from "@/lib/auth/roles";
-import { cn } from "@/lib/utils";
 import type { Contact, Deal, ContactNote, Tag } from "@/types";
 import {
   Phone,
   Mail,
   Copy,
   Check,
-  User,
   Tag as TagIcon,
   DollarSign,
   StickyNote,
@@ -36,12 +35,17 @@ import { getDateLocale } from "@/i18n/date-locale";
 import { contactHandle } from "@/lib/whatsapp/wa-identity";
 import { WhmcsCustomerPanel } from "./whmcs-customer";
 import { addContactTag, deleteContactTag } from "@/lib/contacts/tag-api";
+import { ContactAvatar, customerIdentity } from "./contact-avatar";
+import { RefreshMetaProfile } from "./refresh-meta-profile";
+import type { Conversation } from "@/types";
 
 interface ContactSidebarProps {
   contact: Contact | null;
+  conversation?: Conversation | null;
 }
 
-export function ContactSidebar({ contact }: ContactSidebarProps) {
+export function ContactSidebar({ contact, conversation }: ContactSidebarProps) {
+  const router = useRouter();
   const tSidebar = useTranslations("Inbox.sidebar");
   const dateLocale = getDateLocale(useLocale());
   const tThread = useTranslations("Inbox.messageThread");
@@ -56,6 +60,12 @@ export function ContactSidebar({ contact }: ContactSidebarProps) {
   const [savingTags, setSavingTags] = useState(false);
   const [newNote, setNewNote] = useState("");
   const [addingNote, setAddingNote] = useState(false);
+  const [fields, setFields] = useState<{ id: string; value: string | null; field: { field_name: string } | null }[]>([]);
+  const [threads, setThreads] = useState<Pick<Conversation, 'id' | 'status' | 'last_message_at' | 'last_message_text' | 'created_at'>[]>([]);
+  const [threadCount, setThreadCount] = useState(0);
+  const [eraseOpen, setEraseOpen] = useState(false);
+  const [erasure, setErasure] = useState('');
+  const [erasing, setErasing] = useState(false);
 
   const fetchContactData = useCallback(async () => {
     if (!contact) return;
@@ -63,7 +73,7 @@ export function ContactSidebar({ contact }: ContactSidebarProps) {
     const supabase = createClient();
 
     // Fetch deals, notes, and tags in parallel
-    const [dealsRes, notesRes, tagsRes, allTagsRes] = await Promise.all([
+    const [dealsRes, notesRes, tagsRes, allTagsRes, fieldsRes, threadsRes] = await Promise.all([
       supabase
         .from("deals")
         .select("*, stage:pipeline_stages(*)")
@@ -79,11 +89,21 @@ export function ContactSidebar({ contact }: ContactSidebarProps) {
         .select("id, tag_id, tags(*)")
         .eq("contact_id", contact.id),
       supabase.from("tags").select("*").order("name"),
+      supabase.from("contact_custom_values").select("id,value,field:custom_fields(field_name)").eq("contact_id", contact.id),
+      supabase.from("conversations").select("id,status,last_message_at,last_message_text,created_at", { count: "exact" })
+        .eq("contact_id", contact.id).order("last_message_at", { ascending: false, nullsFirst: false }).limit(10),
     ]);
 
     if (dealsRes.data) setDeals(dealsRes.data);
     if (notesRes.data) setNotes(notesRes.data);
     if (allTagsRes.data) setAllTags(allTagsRes.data as Tag[]);
+    if (fieldsRes.data) setFields(fieldsRes.data.map(row => ({
+      ...row, field: Array.isArray(row.field) ? row.field[0] : row.field,
+    })));
+    if (threadsRes.data) {
+      setThreads(threadsRes.data);
+      setThreadCount(threadsRes.count ?? threadsRes.data.length);
+    }
     if (tagsRes.data) {
       const mapped = tagsRes.data
         .filter((ct: Record<string, unknown>) => ct.tags)
@@ -98,7 +118,6 @@ export function ContactSidebar({ contact }: ContactSidebarProps) {
   // Load on contact change. setContactData/setTags run inside async
   // Supabase callbacks, not synchronously in the effect body.
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchContactData();
   }, [fetchContactData]);
 
@@ -170,8 +189,10 @@ export function ContactSidebar({ contact }: ContactSidebarProps) {
     );
   }
 
-  const displayName = contact.name || contactHandle(contact);
-  const initials = displayName.charAt(0).toUpperCase();
+  const meta = conversation?.channel?.kind === 'messenger' || conversation?.channel?.kind === 'instagram';
+  const displayName = contact.name || customerIdentity(contact) || tThread("unknown");
+  const showPhone = meta ? !!contact.phone : !!contactHandle(contact);
+  const date = (value?: string | null) => value ? new Date(value).toLocaleDateString() : '—';
 
   return (
     <div className="flex h-full w-70 flex-col border-l border-border bg-card">
@@ -179,28 +200,20 @@ export function ContactSidebar({ contact }: ContactSidebarProps) {
         <div className="p-4">
           {/* Contact Info */}
           <div className="flex flex-col items-center text-center">
-            <div className="flex h-16 w-16 items-center justify-center rounded-full bg-muted text-lg font-semibold text-foreground">
-              {contact.avatar_url ? (
-                <img
-                  src={contact.avatar_url}
-                  alt={displayName}
-                  className="h-16 w-16 rounded-full object-cover"
-                />
-              ) : (
-                initials
-              )}
-            </div>
+            <ContactAvatar contact={contact} name={displayName} className="size-16" />
             <h3 className="mt-3 text-sm font-semibold text-foreground">
               {displayName}
             </h3>
             {contact.company && (
               <p className="text-xs text-muted-foreground">{contact.company}</p>
             )}
+            {meta && <p className="text-xs text-muted-foreground">{customerIdentity(contact)}</p>}
+            {meta && conversation?.channel?.connected && <RefreshMetaProfile contact={contact} />}
           </div>
 
           {/* Phone */}
           <div className="mt-4 space-y-2">
-            <button
+            {showPhone && <button
               onClick={handleCopyPhone}
               style={{ cursor: "pointer" }}
               className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-muted"
@@ -214,7 +227,7 @@ export function ContactSidebar({ contact }: ContactSidebarProps) {
               ) : (
                 <Copy className="h-3 w-3 text-muted-foreground" />
               )}
-            </button>
+            </button>}
 
             {contact.email && (
               <div className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-muted-foreground">
@@ -223,6 +236,56 @@ export function ContactSidebar({ contact }: ContactSidebarProps) {
               </div>
             )}
           </div>
+          <dl className="mt-3 grid grid-cols-2 gap-2 rounded-md border p-3 text-xs">
+            <div><dt className="text-muted-foreground">Contact created</dt><dd>{date(contact.created_at)}</dd></div>
+            <div><dt className="text-muted-foreground">First interaction</dt><dd>{
+              date(conversation?.meta_first_message_at ?? conversation?.first_inbound_at)}</dd></div>
+            <div><dt className="text-muted-foreground">Last interaction</dt><dd>{date(conversation?.last_message_at)}</dd></div>
+            <div><dt className="text-muted-foreground">Conversations</dt><dd>{threadCount}</dd></div>
+          </dl>
+          {!!fields.length && <div className="mt-4 text-xs">
+            <h4 className="mb-2 font-medium">Custom fields</h4>
+            <dl className="space-y-2">{fields.map(field => <div key={field.id} className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">{field.field?.field_name}</dt><dd className="break-all">{field.value}</dd>
+            </div>)}</dl>
+          </div>}
+          {!!threads.length && <div className="mt-4 space-y-2 text-xs">
+            <h4 className="font-medium">Conversation history</h4>
+            {threads.map(thread => <div key={thread.id} className="space-y-1 rounded border px-2 py-1">
+              <p className="truncate">{thread.last_message_text || thread.status}</p>
+              <p className="text-muted-foreground">{date(thread.last_message_at ?? thread.created_at)} · {thread.status}</p>
+            </div>)}
+          </div>}
+          {meta && contact.channel_id && (accountRole === 'owner' || accountRole === 'admin') && (
+            <details open={eraseOpen} onToggle={event => setEraseOpen(event.currentTarget.open)} className="mt-3 text-xs">
+              <summary className="text-muted-foreground cursor-pointer">Customer data deletion</summary>
+              <form className="mt-2 space-y-2" onSubmit={async event => {
+                event.preventDefault();
+                setErasing(true);
+                try {
+                  const response = await fetch(`/api/channels/meta/${contact.channel_id}/profile`, {
+                    method: 'DELETE', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ contactId: contact.id, confirmation: erasure }),
+                  });
+                  if (!response.ok) throw new Error((await response.json()).error);
+                  toast.success('Customer data deleted. Cached media removal is queued.');
+                  router.replace('/inbox');
+                  router.refresh();
+                } catch (error) {
+                  toast.error(error instanceof Error ? error.message : 'Could not delete customer data.');
+                } finally {
+                  setErasing(false);
+                }
+              }}>
+                <p>This deletes the customer’s contact and conversations and prevents reimport on this channel.</p>
+                <label className="grid gap-1">Type DELETE to confirm
+                  <input className="rounded border bg-background px-2 py-1" value={erasure}
+                    onChange={event => setErasure(event.target.value)} required />
+                </label>
+                <Button size="sm" variant="destructive" disabled={erasing || erasure !== 'DELETE'}>Delete customer data</Button>
+              </form>
+            </details>
+          )}
 
           {/* Divider */}
           {canManageContactTags && contact.email && <WhmcsCustomerPanel key={contact.id} contactId={contact.id} />}

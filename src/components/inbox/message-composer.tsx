@@ -47,6 +47,7 @@ import {
   MEDIA_MAX_BYTES_BY_KIND,
 } from "@/lib/storage/upload-media";
 import { ReplyQuote } from "./reply-quote";
+import { socialMediaTypes, supportsSocialUpload } from "@/lib/channels/meta-capabilities";
 import { useTranslations } from "next-intl";
 import {
   InteractiveBuilder,
@@ -113,6 +114,7 @@ interface MessageComposerProps {
   conversationId: string;
   sessionExpired: boolean;
   textOnly?: boolean;
+  socialMedia?: boolean;
   templatesAvailable?: boolean;
   textLimit?: number;
   onSend: (text: string, replyToId?: string) => void;
@@ -138,6 +140,7 @@ export function MessageComposer({
   conversationId,
   sessionExpired,
   textOnly = false,
+  socialMedia = false,
   templatesAvailable = true,
   textLimit,
   onSend,
@@ -180,9 +183,11 @@ export function MessageComposer({
   // attachment; `busy` covers the upload/transcode window.
   const [draft, setDraft] = useState<MediaDraft | null>(null);
   const [busy, setBusy] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number>();
   const imageInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
   const documentInputRef = useRef<HTMLInputElement>(null);
+  const audioInputRef = useRef<HTMLInputElement>(null);
   // Mirror of `draft` for the unmount cleanup, which can't read render
   // state. Kept in sync below so navigating away with a staged-but-unsent
   // attachment GCs the orphaned object.
@@ -405,6 +410,10 @@ export function MessageComposer({
   // Upload a captured file to chat-media and stage it as a draft.
   const stageUpload = useCallback(
     async (kind: ComposerMediaKind, file: File) => {
+      if (socialMedia && !supportsSocialUpload(kind, file.type)) {
+        toast.error("This file format is unavailable on this Meta channel.");
+        return;
+      }
       // Per-kind ceiling mirrors Meta's caps (image 5 MB, etc.) so we
       // reject before upload rather than orphaning an object that Meta
       // would then refuse at send.
@@ -420,8 +429,9 @@ export function MessageComposer({
         return;
       }
       setBusy(true);
+      setUploadProgress(socialMedia ? 0 : undefined);
       try {
-        const { mediaUrl, path } = await uploadAccountMedia(CHAT_MEDIA_BUCKET, file);
+        const { mediaUrl, path } = await uploadAccountMedia(CHAT_MEDIA_BUCKET, file, socialMedia ? setUploadProgress : undefined);
         // Replacing an existing draft? GC the previous object first.
         removeStaged(draftRef.current?.path);
         setDraft({ kind, mediaUrl, path, filename: file.name, caption: "" });
@@ -429,13 +439,14 @@ export function MessageComposer({
         toast.error(err instanceof Error ? err.message : t("uploadFailed"));
       } finally {
         setBusy(false);
+        setUploadProgress(undefined);
       }
     },
-    [removeStaged, t],
+    [removeStaged, socialMedia, t],
   );
 
   const handlePicked = useCallback(
-    (kind: "image" | "video" | "document", file: File | undefined) => {
+    (kind: ComposerMediaKind, file: File | undefined) => {
       if (file) void stageUpload(kind, file);
     },
     [stageUpload],
@@ -458,17 +469,19 @@ export function MessageComposer({
         return;
       }
       setBusy(true);
+      setUploadProgress(socialMedia ? 0 : undefined);
       try {
-        const { mediaUrl, path } = await uploadAccountMedia(CHAT_MEDIA_BUCKET, file);
+        const { mediaUrl, path } = await uploadAccountMedia(CHAT_MEDIA_BUCKET, file, socialMedia ? setUploadProgress : undefined);
         removeStaged(draftRef.current?.path);
         setDraft({ kind: "audio", mediaUrl, path, filename: file.name, caption: "" });
       } catch (err) {
         toast.error(err instanceof Error ? err.message : t("uploadFailed"));
       } finally {
         setBusy(false);
+        setUploadProgress(undefined);
       }
     },
-    [removeStaged, t],
+    [removeStaged, socialMedia, t],
   );
 
   const startRecording = useCallback(async () => {
@@ -590,7 +603,7 @@ export function MessageComposer({
       <input
         ref={imageInputRef}
         type="file"
-        accept={PICKER_ACCEPT.image}
+        accept={socialMedia ? socialMediaTypes.image.join(",") : PICKER_ACCEPT.image}
         className="hidden"
         onChange={(e) => {
           handlePicked("image", e.target.files?.[0]);
@@ -600,7 +613,7 @@ export function MessageComposer({
       <input
         ref={videoInputRef}
         type="file"
-        accept={PICKER_ACCEPT.video}
+        accept={socialMedia ? socialMediaTypes.video.join(",") : PICKER_ACCEPT.video}
         className="hidden"
         onChange={(e) => {
           handlePicked("video", e.target.files?.[0]);
@@ -610,19 +623,26 @@ export function MessageComposer({
       <input
         ref={documentInputRef}
         type="file"
-        accept={PICKER_ACCEPT.document}
+        accept={socialMedia ? socialMediaTypes.document.join(",") : PICKER_ACCEPT.document}
         className="hidden"
         onChange={(e) => {
           handlePicked("document", e.target.files?.[0]);
           e.target.value = "";
         }}
       />
+      {socialMedia && <input type="file" ref={audioInputRef} accept={socialMediaTypes.audio.join(",")} className="hidden"
+        onChange={event => { handlePicked("audio", event.target.files?.[0]); event.target.value = ""; }} />}
+      {busy && <div role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
+        <Loader2 className="size-3 animate-spin" /> Uploading attachment…
+        {uploadProgress !== undefined && <progress value={uploadProgress} max={100} aria-label="Attachment upload" />}
+      </div>}
 
       {draft ? (
         <MediaDraftPreview
           draft={draft}
           busy={busy}
           readOnly={readOnly}
+          showCaption={!socialMedia}
           onCaptionChange={setCaption}
           onDiscard={discardDraft}
           onSend={sendDraft}
@@ -658,7 +678,7 @@ export function MessageComposer({
               the full width; on sm+ it sits inline before the textarea. */}
           <div className="order-2 flex basis-full items-end gap-2 sm:order-1 sm:basis-auto">
           {/* Attach menu — photo / video / document / voice. */}
-          {!textOnly && <DropdownMenu>
+          {(!textOnly || socialMedia) && <DropdownMenu>
             <DropdownMenuTrigger
               disabled={inputsDisabled || busy}
               title={
@@ -687,8 +707,11 @@ export function MessageComposer({
               </DropdownMenuItem>
               <DropdownMenuItem onClick={() => documentInputRef.current?.click()}>
                 <FileText className="mr-2 h-4 w-4" />
-                {t("document")}
+                {socialMedia ? "PDF document" : t("document")}
               </DropdownMenuItem>
+              {socialMedia && <DropdownMenuItem onClick={() => audioInputRef.current?.click()}>
+                <Mic className="mr-2 h-4 w-4" /> Audio file
+              </DropdownMenuItem>}
               <DropdownMenuItem onClick={() => void startRecording()}>
                 <Mic className="mr-2 h-4 w-4" />
                 {t("voiceNote")}
@@ -854,6 +877,7 @@ function MediaDraftPreview({
   draft,
   busy,
   readOnly,
+  showCaption,
   onCaptionChange,
   onDiscard,
   onSend,
@@ -862,6 +886,7 @@ function MediaDraftPreview({
   draft: MediaDraft;
   busy: boolean;
   readOnly: boolean;
+  showCaption: boolean;
   onCaptionChange: (caption: string) => void;
   onDiscard: () => void;
   onSend: () => void;
@@ -904,7 +929,7 @@ function MediaDraftPreview({
       </div>
 
       <div className="mt-2 flex items-end gap-2">
-        {draft.kind !== "audio" && (
+        {showCaption && draft.kind !== "audio" && (
           <input
             value={draft.caption}
             maxLength={MEDIA_CAPTION_MAX}

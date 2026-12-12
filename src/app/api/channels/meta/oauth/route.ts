@@ -3,6 +3,8 @@ import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit';
 import { encrypt } from '@/lib/whatsapp/encryption';
+import { metaChannel } from '@/lib/channels/meta-management';
+import { supabaseAdmin } from '@/lib/flows/admin-client';
 import {
   isSocialKind,
   socialLoginUrl,
@@ -36,6 +38,12 @@ export async function GET(request: Request) {
         { error: 'Choose Messenger or Instagram.' },
         { status: 400 }
       );
+    const reconnect = query.get('channel');
+    if (reconnect) {
+      const channel = await metaChannel(supabaseAdmin(), reconnect, accountId);
+      if (channel?.kind !== kind)
+        return NextResponse.json({ error: 'Channel not found.' }, { status: 404 });
+    }
 
     const state = randomBytes(32).toString('base64url');
     const response = NextResponse.redirect(
@@ -49,6 +57,7 @@ export async function GET(request: Request) {
           kind,
           accountId,
           userId,
+          ...(reconnect ? { reconnect } : {}),
           expires: Date.now() + 10 * 60_000,
         })
       ),

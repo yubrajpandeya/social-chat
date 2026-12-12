@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/flows/admin-client';
-import { parseSocialTextEvents } from '@/lib/channels/meta-social';
+import { parseSocialWebhook } from '@/lib/channels/meta-messages';
 import {
   signatureMatches,
   verifyTokenMatches,
@@ -60,17 +60,19 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
-    const events = parseSocialTextEvents(body);
+    const events = parseSocialWebhook(body);
     if (!events.length) return NextResponse.json({ received: true });
 
     const db = supabaseAdmin();
-    const routes = new Map<string, { id: string; connected: boolean } | null>();
+    const routes = new Map<string, {
+      id: string; connected: boolean; meta_paused_at: string | null; meta_disconnected_at: string | null;
+    } | null>();
     for (const event of events) {
       const route = `${event.kind}:${event.externalId}`;
       if (!routes.has(route)) {
         const { data, error } = await db
           .from('channels')
-          .select('id, connected')
+          .select('id, connected, meta_paused_at, meta_disconnected_at')
           .eq('kind', event.kind)
           .eq('external_id', event.externalId)
           .maybeSingle();
@@ -79,19 +81,21 @@ export async function POST(request: Request) {
       }
       const channel = routes.get(route);
       if (!channel) continue;
+      if (channel.meta_paused_at || channel.meta_disconnected_at) continue;
       if (!channel.connected)
         return NextResponse.json(
           { error: 'The channel is still connecting.' },
           { status: 503 }
         );
-      const { error } = await db.rpc('receive_channel_text', {
-        p_channel_id: channel.id,
-        p_recipient_id: event.recipient,
-        p_display_name: `${event.kind === 'instagram' ? 'Instagram' : 'Messenger'} contact ${event.recipient.slice(-6)}`,
-        p_external_message_id: event.messageId,
-        p_text: event.text,
-        p_received_at: event.receivedAt,
-      });
+      const { error } = 'message' in event ?
+        await db.rpc('ingest_meta_messages', {
+          p_channel_id: channel.id, p_recipient: event.recipient, p_messages: [event.message], p_historical: false,
+        }) :
+        await db.rpc('record_meta_message_event', {
+          p_channel_id: channel.id, p_recipient: event.recipient, p_key: event.record.key, p_type: event.record.type,
+          p_target: event.record.target ?? null, p_at: event.record.at, p_value: event.record.value ?? null,
+          p_actor: event.record.actor ?? null,
+        });
       if (error) throw error;
     }
     return NextResponse.json({ received: true });

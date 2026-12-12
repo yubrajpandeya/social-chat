@@ -101,6 +101,12 @@ export interface Contact {
   id: string;
   user_id: string;
   account_id: string;
+  channel_id?: string | null;
+  channel_recipient_id?: string | null;
+  meta_profile_name?: string | null;
+  meta_username?: string | null;
+  meta_avatar_url?: string | null;
+  meta_avatar_expires_at?: string | null;
   /** Empty string for a contact Meta only ever identified by BSUID —
    *  see `wa_user_id`. */
   phone: string;
@@ -182,8 +188,12 @@ export interface Conversation {
     kind: string;
     is_primary: boolean;
     connected: boolean;
+    meta_paused_at?: string | null;
   } | null;
   status: ConversationStatus;
+  priority?: 'normal' | 'high' | 'urgent';
+  first_inbound_at?: string | null;
+  meta_first_message_at?: string | null;
   assigned_agent_id?: string;
   last_message_text?: string;
   last_message_at?: string;
@@ -244,6 +254,10 @@ export type ContentType =
 export type MessageStatus = 'sending' | 'sent' | 'delivered' | 'read' | 'failed';
 
 export interface Message {
+  meta_deleted_at?: string | null;
+  meta_changed_at?: string | null;
+  meta_attachments?: { kind: 'image' | 'video' | 'audio' | 'document'; label?: string; url?: string | null; link?: string; unavailable?: boolean }[];
+  meta_reactions?: Record<string, { emoji: string | null; at: string }>;
   is_historical?: boolean;
   id: string;
   conversation_id: string;

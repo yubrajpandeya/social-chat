@@ -191,7 +191,7 @@ function InboxPageInner() {
           // realtime payloads never carry.
           return prev.map((c) =>
             c.id === fetched.id
-              ? { ...c, contact: c.contact ?? fetched.contact }
+              ? { ...c, contact: c.contact ?? fetched.contact, channel: c.channel ?? fetched.channel }
               : c,
           );
         }
@@ -243,7 +243,13 @@ function InboxPageInner() {
       const newMsg = event.new;
 
       if (event.eventType === "INSERT") {
-        if (newMsg.is_historical) return;
+        if (newMsg.is_historical) {
+          if (activeConversation?.id === newMsg.conversation_id) {
+            setMessages(prev => prev.some(message => message.id === newMsg.id) ? prev :
+              [...prev, newMsg].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at)));
+          }
+          return;
+        }
         // Add to messages if it belongs to active conversation
         if (
           activeConversation &&
@@ -263,12 +269,14 @@ function InboxPageInner() {
               c.id === newMsg.conversation_id
                 ? {
                     ...c,
-                    last_message_text: newMsg.content_text ?? "",
-                    last_message_at: newMsg.created_at,
+                    last_message_text: !c.last_message_at || Date.parse(newMsg.created_at) >= Date.parse(c.last_message_at)
+                      ? newMsg.content_text ?? "" : c.last_message_text,
+                    last_message_at: !c.last_message_at || Date.parse(newMsg.created_at) >= Date.parse(c.last_message_at)
+                      ? newMsg.created_at : c.last_message_at,
                     unread_count:
                       activeConversation?.id === newMsg.conversation_id
                         ? 0
-                        : c.unread_count + 1,
+                        : c.unread_count + (newMsg.sender_type === "customer" ? 1 : 0),
                   }
                 : c,
             ),
@@ -363,6 +371,16 @@ function InboxPageInner() {
     channelName: "inbox-realtime",
     onMessageEvent: handleMessageEvent,
     onConversationEvent: handleConversationEvent,
+    onContactUpdate: (contact) => {
+      setConversations(prev => prev.map(conversation => conversation.contact?.id === contact.id ?
+        { ...conversation, contact: { ...conversation.contact, ...contact } } : conversation));
+      setActiveContact(prev => prev?.id === contact.id ? { ...prev, ...contact } : prev);
+    },
+    onChannelUpdate: (channel) => {
+      setConversations(prev => prev.map(conversation => conversation.channel_id === channel.id ?
+        { ...conversation, channel } : conversation));
+      setActiveConversation(prev => prev?.channel_id === channel.id ? { ...prev, channel } : prev);
+    },
     enabled: true,
   });
 
@@ -614,6 +632,12 @@ function InboxPageInner() {
   // it back to the list. On lg+ both panes render side-by-side as
   // before, unchanged.
   const hasActiveConv = !!activeConversation;
+  const activeListRow = conversations.find(conversation => conversation.id === activeConversation?.id);
+  const activeChannel = activeListRow?.channel ?? activeConversation?.channel;
+  const activeConversationView = activeConversation && activeChannel !== activeConversation.channel
+    ? { ...activeConversation, channel: activeChannel }
+    : activeConversation;
+  const activeContactView = activeListRow?.contact ?? activeContact;
 
   return (
     <div className="-m-4 flex h-[calc(100vh-3.5rem)] flex-col overflow-hidden sm:-m-6">
@@ -643,6 +667,10 @@ function InboxPageInner() {
             onSelect={handleSelectConversation}
             conversations={conversations}
             onConversationsLoaded={handleConversationsLoaded}
+            onOlderConversationsLoaded={(older) => setConversations(prev => {
+              const known = new Set(prev.map(conversation => conversation.id));
+              return [...prev, ...older.filter(conversation => !known.has(conversation.id))];
+            })}
             resyncToken={resyncToken}
             initialFilter={parseInboxFilter(searchParams.get("filter"))}
             onNewConversation={handleOpenNewConversation}
@@ -666,8 +694,8 @@ function InboxPageInner() {
           )}
         >
           <MessageThread
-            conversation={activeConversation}
-            contact={activeContact}
+            conversation={activeConversationView}
+            contact={activeContactView}
             messages={messages}
             onMessagesLoaded={handleMessagesLoaded}
             onOlderMessagesLoaded={handleOlderMessagesLoaded}
@@ -689,7 +717,7 @@ function InboxPageInner() {
             toggle — which is itself desktop-only — never affects it. */}
         {contactPanelOpen && panelFits && (
           <div className="hidden lg:block">
-            <ContactSidebar contact={activeContact} />
+            <ContactSidebar key={activeContactView?.id} contact={activeContactView} conversation={activeConversationView} />
           </div>
         )}
       </div>

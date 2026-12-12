@@ -7,7 +7,7 @@ import type { Conversation, Contact, Tag } from "@/types";
  * flattens them onto `contact.tags`.
  */
 export const CONVERSATION_SELECT =
-  "*, contact:contacts(*, contact_tags(tags(*))), channel:channels(id, name, kind, is_primary, connected)";
+  "*, contact:contacts(*, contact_tags(tags(*))), channel:channels(id, name, kind, is_primary, connected, meta_paused_at)";
 
 /** Raw shape returned by {@link CONVERSATION_SELECT} before flattening. */
 type RawContact = Contact & { contact_tags?: { tags: Tag | null }[] };

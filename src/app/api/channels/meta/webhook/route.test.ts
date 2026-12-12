@@ -74,11 +74,12 @@ describe('Meta channel webhook', () => {
       ['external_id', '42'],
     ]);
     expect(state.rpc).toHaveBeenCalledWith(
-      'receive_channel_text',
+      'ingest_meta_messages',
       expect.objectContaining({
         p_channel_id: 'channel-id',
-        p_recipient_id: '51',
-        p_external_message_id: 'messenger:mid.test',
+        p_recipient: '51',
+        p_historical: false,
+        p_messages: [expect.objectContaining({ id: 'messenger:mid.test', direction: 'customer' })],
       })
     );
   });

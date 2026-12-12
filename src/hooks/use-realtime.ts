@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useCallback, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
-import type { Message, Conversation } from "@/types";
+import type { Message, Conversation, Contact } from "@/types";
 import type { RealtimeChannel } from "@supabase/supabase-js";
 
 interface RealtimeEvent<T> {
@@ -15,6 +15,8 @@ interface UseRealtimeOptions {
   channelName: string;
   onMessageEvent?: (event: RealtimeEvent<Message>) => void;
   onConversationEvent?: (event: RealtimeEvent<Conversation>) => void;
+  onContactUpdate?: (contact: Contact) => void;
+  onChannelUpdate?: (channel: NonNullable<Conversation["channel"]>) => void;
   enabled?: boolean;
 }
 
@@ -22,6 +24,8 @@ export function useRealtime({
   channelName,
   onMessageEvent,
   onConversationEvent,
+  onContactUpdate,
+  onChannelUpdate,
   enabled = true,
 }: UseRealtimeOptions) {
   const channelRef = useRef<RealtimeChannel | null>(null);
@@ -34,9 +38,13 @@ export function useRealtime({
   // callbacks, which always run after the render that updates it.
   const onMessageRef = useRef(onMessageEvent);
   const onConversationRef = useRef(onConversationEvent);
+  const onContactRef = useRef(onContactUpdate);
+  const onChannelRef = useRef(onChannelUpdate);
   useEffect(() => {
     onMessageRef.current = onMessageEvent;
     onConversationRef.current = onConversationEvent;
+    onContactRef.current = onContactUpdate;
+    onChannelRef.current = onChannelUpdate;
   });
 
   useEffect(() => {
@@ -57,6 +65,10 @@ export function useRealtime({
           });
         }
       )
+      .on("postgres_changes", { event: "UPDATE", schema: "public", table: "contacts" },
+        payload => onContactRef.current?.(payload.new as Contact))
+      .on("postgres_changes", { event: "UPDATE", schema: "public", table: "channels" },
+        payload => onChannelRef.current?.(payload.new as NonNullable<Conversation["channel"]>))
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "conversations" },

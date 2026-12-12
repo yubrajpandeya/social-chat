@@ -3,6 +3,7 @@ import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { supabaseAdmin } from '@/lib/flows/admin-client';
 import { decrypt, encrypt } from '@/lib/whatsapp/encryption';
 import { verifyTokenMatches } from '@/lib/whatsapp/webhook-signature';
+import { metaChannel } from '@/lib/channels/meta-management';
 import {
   eligibleSocialAssets,
   isSocialKind,
@@ -66,10 +67,15 @@ export async function GET(request: NextRequest) {
     } catch {
       return finish({ meta_error: 'provider' });
     }
-    const { assets, issue } = discovery;
+    const { issue } = discovery;
     const feedback = issue ? { meta_error: issue, meta_kind: grant.kind } : null;
-    if (assets.length === 0) return finish(feedback ?? { meta_error: 'no_assets' });
     const db = supabaseAdmin();
+    const reconnect = typeof grant.reconnect === 'string' ? await metaChannel(db, grant.reconnect, accountId) : null;
+    const assets = grant.reconnect
+      ? discovery.assets.filter(asset => reconnect && reconnect.kind === grant.kind &&
+          reconnect.external_id === asset.externalId && reconnect.meta_page_id === asset.pageId)
+      : discovery.assets;
+    if (assets.length === 0) return finish(feedback ?? { meta_error: 'no_assets' });
     const { error: pruneError } = await db
       .from('meta_channel_grants')
       .delete()
@@ -83,6 +89,7 @@ export async function GET(request: NextRequest) {
         user_id: userId,
         kind: grant.kind,
         encrypted_assets: encrypt(JSON.stringify(assets)),
+        ...(reconnect ? { reconnect_channel_id: reconnect.id } : {}),
       })
       .select('id')
       .single();

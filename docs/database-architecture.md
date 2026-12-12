@@ -7,6 +7,10 @@
 | 072 | Adds an authenticated channel activity function that runs under the caller's RLS. |
 | 073 | Adds the historical message flag and an administrator-controlled, idempotent text history importer. The report excludes imported messages from live activity. |
 | 074 | Adds globally unique Messenger and Instagram asset routing, scoped Page IDs and short-lived encrypted OAuth grants. |
+| 075 | Adds Meta channel pause/disconnect state, Page subscription leases and server-only audit logging. |
+| 076 | Adds provider profile fields, conversation/reply IDs, deduplicated message ingestion and receipt, profile and media queues. |
+| 077 | Adds leased history jobs, atomic checkpoints, profile enrichment and attachment completion. |
+| 078 | Adds private Meta media, expiry and erasure, and Realtime for contact and channel updates. |
 
 `channels.account_id` links each connection to an existing workspace. The initial WhatsApp number is the primary line for account-wide templates, campaigns and phone-based public API sends. Migration 070 backfills its ID into existing conversations. Threads created before any connection is available bind when the primary number is first connected. Disconnecting preserves the channel record and linked conversations.
 

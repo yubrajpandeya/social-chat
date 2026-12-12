@@ -38,10 +38,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { MessageBubble } from "./message-bubble";
 import { MessageActions } from "./message-actions";
 import { WhatsAppHistoryImport } from "./whatsapp-history-import";
+import { ContactAvatar, customerIdentity, platformDetails } from "./contact-avatar";
+import { RefreshMetaProfile } from "./refresh-meta-profile";
 import { MediaLightbox } from "./media-lightbox";
 import { collectMediaGallery } from "@/lib/media/gallery";
 import {
@@ -196,6 +197,7 @@ export function MessageThread({
   const isWhatsApp = !conversation?.channel || conversation.channel.kind === "whatsapp";
   const canSendTemplates = isWhatsApp && conversation?.channel?.is_primary !== false;
   const isMetaSocial = conversation?.channel?.kind === "messenger" || conversation?.channel?.kind === "instagram";
+  const metaUnavailable = isMetaSocial && (!conversation?.channel?.connected || !!conversation.channel.meta_paused_at);
   const hasReplyWindow = isWhatsApp || isMetaSocial;
 
   const { user, accountRole } = useAuth();
@@ -617,7 +619,7 @@ export function MessageThread({
           console.error("Failed to send message:", reason);
           toast.error(t("sendFailed", { reason }));
           // Mark the optimistic bubble as failed so the user sees what happened
-          onUpdateMessage(tempId, { status: "failed" });
+          onUpdateMessage(tempId, { id: payload?.message_id || tempId, status: "failed" });
           return;
         }
 
@@ -663,14 +665,14 @@ export function MessageThread({
       setReplyTo(null);
 
       try {
-        const res = await fetch("/api/whatsapp/send", {
+        const res = await fetch(isWhatsApp ? "/api/whatsapp/send" : "/api/channels/send", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             conversation_id: conversation.id,
             message_type: payload.kind,
             media_url: payload.mediaUrl,
-            content_text: contentText,
+            content_text: isWhatsApp || payload.kind === "document" ? contentText : undefined,
             filename: payload.filename,
             reply_to_message_id: payload.replyToId,
           }),
@@ -682,7 +684,7 @@ export function MessageThread({
           const reason = data?.error || `HTTP ${res.status}`;
           console.error("Failed to send media:", reason);
           toast.error(t("sendFailed", { reason }));
-          onUpdateMessage(tempId, { status: "failed" });
+          onUpdateMessage(tempId, { id: data?.message_id || tempId, status: "failed" });
           // The upload never reached the recipient — GC the orphaned
           // object rather than leaving it in the bucket forever.
           void deleteAccountMedia(CHAT_MEDIA_BUCKET, payload.path).catch(() => {});
@@ -698,7 +700,7 @@ export function MessageThread({
         void deleteAccountMedia(CHAT_MEDIA_BUCKET, payload.path).catch(() => {});
       }
     },
-    [conversation, onNewMessage, onUpdateMessage, t],
+    [conversation, isWhatsApp, onNewMessage, onUpdateMessage, t],
   );
 
   const handleSendInteractive = useCallback(
@@ -768,6 +770,12 @@ export function MessageThread({
     },
     [conversation, onStatusChange]
   );
+
+  async function setPriority(priority: NonNullable<Conversation["priority"]>) {
+    if (!conversation) return;
+    const { error } = await createClient().from("conversations").update({ priority }).eq("id", conversation.id);
+    if (error) toast.error("Could not update conversation priority.");
+  }
 
   const handleOpenTemplates = useCallback(() => {
     setTemplateModalOpen(true);
@@ -889,7 +897,7 @@ export function MessageThread({
         preview: buildReplyPreview(msg, tQuote),
       });
     },
-    [authorLabelFor],
+    [authorLabelFor, tQuote],
   );
 
   // Single reaction-set primitive. emoji === "" removes; otherwise adds/swaps.
@@ -909,6 +917,19 @@ export function MessageThread({
 
       const convId = conversation.id;
       const userId = user.id;
+      if (isMetaSocial) {
+        try {
+          const res = await fetch("/api/channels/send", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ conversation_id: convId, message_type: "reaction", reply_to_message_id: messageId, emoji }),
+          });
+          if (!res.ok) throw new Error((await res.json()).error);
+        } catch (error) {
+          toast.error(t("reactionFailed", { reason: error instanceof Error ? error.message : t("networkError") }));
+        }
+        return;
+      }
       let snapshot: MessageReaction[] = [];
 
       // Functional updater — captures the freshest reactions list, never a
@@ -940,7 +961,7 @@ export function MessageThread({
         setReactions(snapshot);
       }
     },
-    [conversation, user?.id, t],
+    [conversation, isMetaSocial, user?.id, t],
   );
 
   const handleAssignChange = useCallback(
@@ -994,7 +1015,9 @@ export function MessageThread({
     );
   }
 
-  const displayName = contact.name || contactHandle(contact);
+  const displayName = contact.name || customerIdentity(contact) || t("unknown");
+  const PlatformIcon = platformDetails(conversation.channel?.kind)?.Icon;
+  const platformLabel = platformDetails(conversation.channel?.kind)?.label;
   const messageGroups = groupMessagesByDate(messages);
   const currentStatus = STATUS_OPTIONS.find(
     (s) => s.value === conversation.status
@@ -1031,14 +1054,12 @@ export function MessageThread({
               <ArrowLeft className="h-5 w-5" />
             </button>
           )}
-          <div className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full bg-muted text-sm font-medium text-foreground">
-            {displayName.charAt(0).toUpperCase()}
-          </div>
+          <ContactAvatar contact={contact} name={displayName} className="size-9 shrink-0" />
           <div className="min-w-0">
             <h2 className="truncate text-sm font-semibold text-foreground">{displayName}</h2>
-            <p className="truncate text-xs text-muted-foreground">
-              {contactHandle(contact)}
-              {conversation.channel?.name && <span> · {conversation.channel.name}</span>}
+            <p className="flex items-center gap-1 truncate text-xs text-muted-foreground">
+              {PlatformIcon && <PlatformIcon className="size-3 shrink-0" aria-label={platformLabel} />}
+              {[conversation.channel?.name, customerIdentity(contact)].filter(Boolean).join(" · ")}
             </p>
           </div>
           {/* Session timer badge — hidden on the narrowest phones so
@@ -1056,6 +1077,7 @@ export function MessageThread({
         </div>
 
         <div className="flex items-center gap-2">
+          {isMetaSocial && !metaUnavailable && <RefreshMetaProfile contact={contact} iconOnly />}
           {conversation.channel?.kind === "whatsapp" && (accountRole === "admin" || accountRole === "owner") && (
             <WhatsAppHistoryImport
               key={conversation.id}
@@ -1135,6 +1157,14 @@ export function MessageThread({
                   {t(`status${opt.label}`)}
                 </DropdownMenuItem>
               ))}
+              {accountRole !== 'viewer' && <><DropdownMenuSeparator />
+                {(['normal', 'high', 'urgent'] as const).map(priority => (
+                  <DropdownMenuItem key={priority} className="capitalize" onClick={() => void setPriority(priority)}>
+                    {priority} priority
+                    {(conversation.priority ?? 'normal') === priority && <Check className="ml-auto size-3" />}
+                  </DropdownMenuItem>
+                ))}
+              </>}
             </DropdownMenuContent>
           </DropdownMenu>
 
@@ -1215,7 +1245,7 @@ export function MessageThread({
           <div className="flex flex-col items-center justify-center py-12">
             <p className="text-sm text-muted-foreground">{t("noMessagesYet")}</p>
             <p className="text-xs text-muted-foreground">
-              {t("sendTemplateHint")}
+              {canSendTemplates && t("sendTemplateHint")}
             </p>
           </div>
         ) : (
@@ -1255,19 +1285,27 @@ export function MessageThread({
                           preview: buildReplyPreview(parent, tQuote),
                         }
                       : null;
-                    const msgReactions = reactionsByMessageId.get(msg.id);
+                    const msgReactions = isMetaSocial ? Object.entries(msg.meta_reactions ?? {}).flatMap(([actor, reaction]) =>
+                      reaction.emoji ? [{
+                        id: `${msg.id}:${actor}`, message_id: msg.id, conversation_id: conversation.id,
+                        actor_type: actor === 'business' ? 'agent' as const : 'customer' as const,
+                        emoji: reaction.emoji, created_at: reaction.at,
+                      }] : []) : reactionsByMessageId.get(msg.id);
+                    const canReact = !msg.meta_deleted_at && !msg.is_historical &&
+                      (isWhatsApp || (isMetaSocial && !metaUnavailable && !sessionInfo.expired && !!msg.message_id));
                     // Toggle is computed at the call site — no extra hook.
                     const handlePillToggle = (emoji: string) => {
                       const current = businessReactionOn(msgReactions, msg.id);
                       const next = current?.emoji === emoji ? "" : emoji;
-                      void postReaction(msg.id, next);
+                      if (canReact) void postReaction(msg.id, next);
                     };
                     return (
                       <MessageActions
                         key={msg.id}
                         message={msg}
-                        onReply={() => handleStartReply(msg)}
-                        onReact={isWhatsApp && !msg.is_historical ? (emoji) => {
+                        onReply={!msg.meta_deleted_at && (!isMetaSocial ||
+                          (!!msg.message_id && !sessionInfo.expired && !metaUnavailable)) ? () => handleStartReply(msg) : undefined}
+                        onReact={canReact ? (emoji) => {
                           if (emoji) void postReaction(msg.id, emoji);
                         } : undefined}
                       >
@@ -1280,7 +1318,7 @@ export function MessageThread({
                           }
                           reply={reply}
                           reactions={msgReactions}
-                          onToggleReaction={handlePillToggle}
+                          onToggleReaction={canReact ? handlePillToggle : undefined}
                           onOpenMedia={handleMediaChange}
                         />
                       </MessageActions>
@@ -1310,10 +1348,13 @@ export function MessageThread({
       />}
 
       {/* Composer */}
-      <MessageComposer
+      {metaUnavailable ? <p className="border-t px-4 py-3 text-sm text-muted-foreground">
+        {conversation.channel?.meta_paused_at ? 'Messaging is paused for this channel.' : 'This channel is disconnected.'}
+      </p> : <MessageComposer
         conversationId={conversation.id}
         sessionExpired={hasReplyWindow && sessionInfo.expired}
         textOnly={!isWhatsApp}
+        socialMedia={isMetaSocial}
         textLimit={isMetaSocial ? 1000 : undefined}
         templatesAvailable={canSendTemplates}
         onSend={handleSend}
@@ -1322,7 +1363,7 @@ export function MessageThread({
         onOpenTemplates={handleOpenTemplates}
         replyTo={replyTo}
         onClearReply={() => setReplyTo(null)}
-      />
+      />}
 
       <TemplatePicker
         open={templateModalOpen}
