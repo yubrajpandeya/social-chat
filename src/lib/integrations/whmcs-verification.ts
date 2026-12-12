@@ -1,64 +1,184 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { getWhmcsConfig, WHMCS_SCOPES, whmcsId, type WhmcsGrant } from './whmcs'
+import { decrypt, encrypt } from '@/lib/whatsapp/encryption'
+import type { BisupLanguage } from '@/lib/ai/bisup-language'
+import { requestWhmcsAddon, WHMCS_SUPPORT_PATH } from './whmcs-addon-client'
+import type { AddonGrant, AddonChallengeState } from './whmcs-addon-contract'
+import { addonReadScopes, getWhmcsConfig, mapWhmcsScopes, revokeWhmcsGrant, ticketWritesEnabled,
+  validateAddonIdentity, validateWhmcsGrant, whmcsId, type AccountScope, type WhmcsConfig, type WhmcsGrant } from './whmcs'
 
 export const uuid = (value: unknown): value is string =>
-  typeof value === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(value)
-const hash = (token: string) => createHash('sha256').update(token).digest('hex')
+  typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value)
 
-export function verificationConfig(accountId: string) {
-  const whmcs = getWhmcsConfig(accountId)
-  const verify = URL.parse(process.env.WHMCS_VERIFICATION_URL || '')
-  const key = process.env.WHMCS_VERIFICATION_SIGNING_SECRET
-  if (!whmcs || !key || key.length < 32 || !verify || verify.origin !== whmcs.portal.origin ||
-      verify.username || verify.password || verify.hash || verify.searchParams.has('challenge')) return null
-  return { verify, key }
+export type PendingInquiry = AccountScope | 'ticket.create' | 'ticket.reply'
+type VerificationStatus = 'unverified' | 'pending' | 'verified' | 'expired' | 'declined' | 'revoked' | 'unavailable'
+type Status = { state: VerificationStatus; grant: WhmcsGrant | null; challengeExpiresAt?: string; retryableChallenge?: boolean }
+type StoredGrant = Omit<WhmcsGrant, 'token'> & { encrypted_grant: string | null }
+
+export type VerificationJob = {
+  id: string; account_id: string; channel_id: string; conversation_id: string; external_id: string | null
+  encrypted_approval_url: string | null; state: string; step: 'link_sending' | 'poll' | 'notify_sending' | 'exchange'
+  language: BisupLanguage; inbound_at: string; inquiry: PendingInquiry | null; record_id: string | null
+  verified_session_id: string | null; expires_at: string; lease_id: string; poll_attempts: number
 }
 
-export async function issueVerification(db: SupabaseClient, accountId: string, conversationId: string) {
-  const config = verificationConfig(accountId)
-  if (!config) return null
-  const token = randomBytes(32).toString('base64url')
-  const { data, error } = await db.rpc('create_whmcs_challenge', {
-    p_account: accountId, p_conversation: conversationId, p_hash: hash(token),
+function identityKey(grant: Omit<WhmcsGrant, 'token' | 'scopes' | 'verified_at' | 'expires_at' | 'revoked_at'>) {
+  return [grant.id, grant.account_id, grant.channel_id, grant.conversation_id, grant.client_id, grant.addon_user_id].join(':')
+}
+
+function openGrant(stored: StoredGrant): WhmcsGrant {
+  const { encrypted_grant, ...grant } = stored
+  if (!encrypted_grant) throw new Error('Missing WHMCS grant.')
+  const payload = JSON.parse(decrypt(encrypted_grant))
+  if (payload.binding !== identityKey(grant) || typeof payload.token !== 'string' || !payload.token) {
+    throw new Error('Invalid WHMCS grant binding.')
+  }
+  return { ...grant, token: payload.token }
+}
+
+async function audit(db: SupabaseClient, accountId: string, event: string) {
+  const { error } = await db.from('support_security_audit').insert({ account_id: accountId, event })
+  if (error) throw error
+}
+
+export async function issueVerification(db: SupabaseClient, config: WhmcsConfig, args: {
+  conversationId: string; inboundAt: string; language: BisupLanguage; inquiry?: PendingInquiry; recordId?: string
+}) {
+  const accountId = config.addon.workspace
+  const { data, error } = await db.rpc('reserve_whmcs_addon_challenge', {
+    p_account: accountId, p_conversation: args.conversationId, p_language: args.language,
+    p_inbound_at: args.inboundAt, p_inquiry: args.inquiry ?? null, p_record: args.recordId && whmcsId(args.recordId) ? args.recordId : null,
   })
   if (error) throw error
-  if (!data) return null
-  config.verify.searchParams.set('challenge', token)
-  return config.verify.href
+  const reservation = data?.[0] as { id: string; channel: string } | undefined
+  if (!reservation) {
+    const current = await verificationState(db, accountId, args.conversationId)
+    return current.state === 'pending' ? 'pending' : 'unavailable'
+  }
+  try {
+    const scopes = [...addonReadScopes] as string[]
+    if (ticketWritesEnabled(config) && config.contract.ticket) {
+      scopes.push(config.contract.ticket.createScope, config.contract.ticket.replyScope)
+    }
+    const response = await requestWhmcsAddon(config.addon, { method: 'POST', conversation: args.conversationId,
+      logicalPath: WHMCS_SUPPORT_PATH + '/challenges', body: { channel: reservation.channel, scopes } })
+    const challenge = config.contract.challenge(response)
+    const url = URL.parse(challenge.approvalUrl)
+    const expires = Date.parse(challenge.expiresAt)
+    if (!/^[0-9a-f]{64}$/.test(challenge.id) || !url || url.origin !== config.portal.origin ||
+        url.username || url.password || !(expires > Date.now())) throw new Error('Invalid WHMCS approval URL.')
+    const { data: saved, error: saveError } = await db.from('whmcs_addon_challenges').update({
+      external_id: challenge.id, encrypted_approval_url: encrypt(JSON.stringify({ id: reservation.id, url: url.href })),
+      state: 'pending', step: 'link', expires_at: new Date(expires).toISOString(),
+    }).eq('id', reservation.id).eq('account_id', accountId).eq('conversation_id', args.conversationId)
+      .eq('step', 'create').select('id').maybeSingle()
+    if (saveError || !saved) throw new Error('WHMCS challenge could not be saved.')
+  } catch {
+    const { error: cleanupError } = await db.from('whmcs_addon_challenges')
+      .update({ state: 'failed', step: 'done', inquiry: null, record_id: null })
+      .eq('account_id', accountId).eq('id', reservation.id).eq('step', 'create')
+    if (cleanupError) throw cleanupError
+    await audit(db, accountId, 'verification_failed')
+    return 'unavailable'
+  }
+  await audit(db, accountId, 'verification_requested')
+  return 'started'
 }
 
-export async function acceptVerification(db: SupabaseClient, accountId: string, body: string, timestamp: string, signature: string) {
-  const config = verificationConfig(accountId)
-  if (!config || Buffer.byteLength(body) > 4096 || !/^\d{10}$/.test(timestamp) ||
-      Math.abs(Date.now() / 1000 - Number(timestamp)) > 300 || !/^[a-f0-9]{64}$/.test(signature)) return false
-  const mac = createHmac('sha256', config.key).update(timestamp + '.' + body).digest()
-  if (!timingSafeEqual(mac, Buffer.from(signature, 'hex'))) return false
-  const event = JSON.parse(body) as { version?: number; challenge?: string; client_id?: string; scopes?: unknown[]; expires_at?: string } | null
-  if (!event || event.version !== 1 || typeof event.challenge !== 'string' || !/^[\w-]{43}$/.test(event.challenge) ||
-      !whmcsId(event.client_id) || !Array.isArray(event.scopes) || !event.scopes.length ||
-      !event.scopes.every(scope => WHMCS_SCOPES.some(allowed => scope === allowed)) ||
-      !event.expires_at || !(Date.parse(event.expires_at) > Date.now())) return false
-  const { data, error } = await db.rpc('confirm_whmcs_challenge', {
-    p_account: accountId, p_hash: hash(event.challenge), p_client: event.client_id,
-    p_scopes: [...new Set(event.scopes)], p_expires: new Date(event.expires_at).toISOString(),
+export async function verificationState(db: SupabaseClient, accountId: string, conversationId: string): Promise<Status> {
+  const config = getWhmcsConfig(accountId)
+  if (!config) return { state: 'unavailable', grant: null }
+  const [sessions, challenges] = await Promise.all([
+    db.from('whmcs_verified_sessions')
+      .select('id,account_id,channel_id,conversation_id,client_id,addon_user_id,scopes,verified_at,expires_at,revoked_at,encrypted_grant')
+      .eq('account_id', accountId).eq('conversation_id', conversationId)
+      .not('addon_user_id', 'is', null).order('verified_at', { ascending: false }).limit(1).maybeSingle<StoredGrant>(),
+    db.from('whmcs_addon_challenges').select('state,expires_at')
+      .eq('account_id', accountId).eq('conversation_id', conversationId).order('created_at', { ascending: false }).limit(1).maybeSingle(),
+  ])
+  if (sessions.error || challenges.error) throw sessions.error ?? challenges.error
+  const challenge = challenges.data
+  if (challenge && ['creating','pending','approved'].includes(challenge.state) && Date.parse(challenge.expires_at) > Date.now()) {
+    return { state: 'pending', grant: null, challengeExpiresAt: challenge.expires_at }
+  }
+  const stored = sessions.data
+  if (stored && !stored.revoked_at) {
+    if (Date.parse(stored.expires_at) <= Date.now()) {
+      await retireGrant(db, stored, 'expired')
+      return { state: 'expired', grant: null }
+    }
+    try {
+      const grant = openGrant(stored)
+      const validity = await validateWhmcsGrant(config, grant)
+      if (validity.state === 'valid') {
+        return { state: 'verified', grant: { ...grant, scopes: validity.scopes, expires_at: validity.expiresAt } }
+      }
+      await retireGrant(db, grant, validity.state)
+      return { state: validity.state, grant: null }
+    } catch {
+      return { state: 'unavailable', grant: null }
+    }
+  }
+  switch (challenge?.state) {
+    case 'creating':
+    case 'pending':
+    case 'approved':
+    case 'expired': return { state: 'expired', grant: null }
+    case 'declined': return { state: 'declined', grant: null }
+    case 'failed': return { state: 'unavailable', grant: null, retryableChallenge: true }
+  }
+  return { state: stored?.revoked_at || challenge?.state === 'revoked' ? 'revoked' : 'unverified', grant: null }
+}
+
+async function retireGrant(db: SupabaseClient, grant: Pick<WhmcsGrant, 'id' | 'account_id' | 'conversation_id'>, reason: 'expired' | 'revoked') {
+  const { error } = await db.rpc('retire_whmcs_addon_session', {
+    p_account: grant.account_id, p_conversation: grant.conversation_id, p_session: grant.id, p_reason: reason,
+  })
+  if (error) throw error
+}
+
+export async function disconnectVerification(db: SupabaseClient, config: WhmcsConfig, conversationId: string) {
+  const { state, grant } = await verificationState(db, config.addon.workspace, conversationId)
+  if (state === 'revoked' || state === 'expired') return true
+  if (!grant || !await revokeWhmcsGrant(config, grant)) return false
+  await retireGrant(db, grant, 'revoked')
+  return true
+}
+
+export async function saveExchange(db: SupabaseClient, config: WhmcsConfig, job: VerificationJob, grant: AddonGrant) {
+  const scopes = mapWhmcsScopes(config, grant.scopes).filter(scope =>
+    !scope.startsWith('ticket.') || ticketWritesEnabled(config))
+  if (!validateAddonIdentity(grant) || !scopes.length || typeof grant.token !== 'string' || !grant.token ||
+      grant.token.length > 4096 || /[\x00-\x20\x7f]/u.test(grant.token)) return false
+  const sessionId = randomUUID()
+  const binding = identityKey({ id: sessionId, account_id: job.account_id, channel_id: job.channel_id,
+    conversation_id: job.conversation_id, client_id: grant.clientId, addon_user_id: grant.userId })
+  const { data, error } = await db.rpc('complete_whmcs_addon_exchange', {
+    p_job: job.id, p_lease: job.lease_id, p_session: sessionId, p_client: grant.clientId, p_user: grant.userId,
+    p_scopes: scopes, p_expires: new Date(grant.expiresAt).toISOString(), p_encrypted: encrypt(JSON.stringify({ binding, token: grant.token })),
   })
   if (error) throw error
   return data === true
 }
 
-export async function verificationState(db: SupabaseClient, accountId: string, conversationId: string) {
-  const [sessions, challenges] = await Promise.all([
-    db.from('whmcs_verified_sessions').select('id,client_id,scopes,verified_at,expires_at,revoked_at')
-      .eq('account_id', accountId).eq('conversation_id', conversationId).order('verified_at', { ascending: false }).limit(1).maybeSingle<WhmcsGrant>(),
-    db.from('whmcs_verification_challenges').select('expires_at,consumed_at,revoked_at')
-      .eq('account_id', accountId).eq('conversation_id', conversationId).order('created_at', { ascending: false }).limit(1).maybeSingle(),
-  ])
-  if (sessions.error || challenges.error) throw sessions.error ?? challenges.error
-  const grant = sessions.data
-  const challenge = challenges.data
-  if (grant && !grant.revoked_at && Date.parse(grant.expires_at) > Date.now()) return { state: 'verified', grant } as const
-  if (challenge && !challenge.consumed_at && !challenge.revoked_at && Date.parse(challenge.expires_at) > Date.now()) return { state: 'pending', grant: null } as const
-  if (grant?.revoked_at) return { state: 'revoked', grant: null } as const
-  return { state: (grant || (challenge && !challenge.revoked_at)) ? 'expired' : 'unverified', grant: null } as const
+export async function pollAddonChallenge(config: WhmcsConfig, job: VerificationJob): Promise<AddonChallengeState> {
+  if (!job.external_id || !/^[0-9a-f]{64}$/.test(job.external_id)) throw new Error('Invalid WHMCS challenge reference.')
+  return config.contract.challengeState(await requestWhmcsAddon(config.addon, {
+    method: 'GET', conversation: job.conversation_id, logicalPath: WHMCS_SUPPORT_PATH + '/challenges/' + job.external_id,
+  }))
+}
+
+export async function exchangeAddonChallenge(config: WhmcsConfig, job: VerificationJob) {
+  return config.contract.grant(await requestWhmcsAddon(config.addon, {
+    method: 'POST', conversation: job.conversation_id, logicalPath: WHMCS_SUPPORT_PATH + '/challenges/' + job.external_id + '/verify',
+  }))
+}
+
+export function approvalLink(config: WhmcsConfig, job: VerificationJob) {
+  const payload = JSON.parse(decrypt(job.encrypted_approval_url ?? ''))
+  const url = URL.parse(payload.url)
+  if (payload.id !== job.id || !url || url.origin !== config.portal.origin || url.username || url.password) {
+    throw new Error('Invalid WHMCS approval URL binding.')
+  }
+  return url.href
 }

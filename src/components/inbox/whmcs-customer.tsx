@@ -1,16 +1,18 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Server } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import type { WhmcsCustomer } from '@/lib/integrations/whmcs';
 
-const labels = { unverified: 'Unverified', pending: 'Verification pending', verified: 'Verified',
-  expired: 'Verification expired', revoked: 'Verification revoked' };
+const labels = { unverified: 'Unverified', pending: 'Awaiting customer approval', verified: 'Verified',
+  expired: 'Verification expired', revoked: 'Verification revoked', declined: 'Verification declined',
+  unavailable: 'Temporarily unavailable' };
 type Status = {
-  configured: boolean; state?: keyof typeof labels; clientId?: string; customer?: WhmcsCustomer;
+  configured: boolean; available?: boolean; state?: keyof typeof labels; clientId?: string; customer?: WhmcsCustomer;
+  challengeExpiresAt?: string;
   verifiedAt?: string; expiresAt?: string; adminUrl?: string; canCreateTicket?: boolean;
   action?: { id: string; state: string; expires_at: string };
 };
@@ -20,6 +22,8 @@ export function WhmcsCustomerPanel({ conversationId }: { conversationId: string 
   const [status, setStatus] = useState<Status>();
   const [notice, setNotice] = useState('');
   const [ticketForm, setTicketForm] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  const loadedGrant = useRef<string | null>(null);
   const endpoint = `/api/integrations/whmcs/conversations/${conversationId}`;
   const expiresAt = status?.expiresAt;
   const load = useCallback(async (details = false, signal?: AbortSignal) => {
@@ -33,7 +37,7 @@ export function WhmcsCustomerPanel({ conversationId }: { conversationId: string 
   useEffect(() => {
     const controller = new AbortController();
     const refresh = () => void load(false, controller.signal).catch(() => {
-      if (!controller.signal.aborted) setStatus(current => current ? { configured: current.configured } : undefined);
+      if (!controller.signal.aborted) setStatus(current => current ? { configured: current.configured, state: 'unavailable' } : undefined);
     });
     refresh();
     const interval = window.setInterval(refresh, 15_000);
@@ -41,12 +45,21 @@ export function WhmcsCustomerPanel({ conversationId }: { conversationId: string 
   }, [load]);
 
   useEffect(() => {
-    if (!expiresAt) return;
-    const timeout = window.setTimeout(() => {
-      setStatus(current => current?.expiresAt === expiresAt ? { configured: true, state: 'expired' } : current);
-    }, Math.max(0, Date.parse(expiresAt) - Date.now()));
-    return () => window.clearTimeout(timeout);
-  }, [expiresAt]);
+    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (status?.state !== 'verified' || !status.verifiedAt || loadedGrant.current === status.verifiedAt) return;
+    const verifiedAt = status.verifiedAt;
+    const controller = new AbortController();
+    void load(true, controller.signal).then(() => {
+      if (!controller.signal.aborted) loadedGrant.current = verifiedAt;
+    }, () => {
+      if (!controller.signal.aborted) setNotice('Could not load WHMCS records. Use Refresh to try again.');
+    });
+    return () => controller.abort();
+  }, [load, status?.state, status?.verifiedAt]);
 
   async function perform(body?: object) {
     setBusy(true);
@@ -62,6 +75,7 @@ export function WhmcsCustomerPanel({ conversationId }: { conversationId: string 
       if (data.state === 'revoked') setStatus({ configured: true, state: 'revoked' });
       setNotice(data.deliveryNeedsReview ? `Ticket #${data.number} confirmed. Check delivery in the inbox.`
         : data.submitted ? (data.number ? `Ticket #${data.number} confirmed.` : 'Ticket confirmed.')
+        : data.queued ? 'The approval link is queued for this chat.'
         : data.sent ? 'Message sent through this conversation.' : 'Account disconnected.');
       setTicketForm(false);
       await load();
@@ -73,15 +87,21 @@ export function WhmcsCustomerPanel({ conversationId }: { conversationId: string 
   }
 
   if (!status?.configured) return null;
-  const verified = status.state === 'verified' && Date.parse(expiresAt ?? '') > Date.now();
+  const deadline = status.state === 'pending' ? status.challengeExpiresAt : expiresAt;
+  const remaining = deadline ? Math.max(0, Math.ceil((Date.parse(deadline) - now) / 1000)) : 0;
+  const duration = Math.floor(remaining / 60) + ':' + String(remaining % 60).padStart(2, '0');
+  const state = deadline && remaining === 0 ? 'expired' : status.state;
+  const verified = state === 'verified';
   const customer = verified ? status.customer : undefined;
   const serviceGroups = ['Active', 'Suspended', 'Pending'];
   return (
     <section className="mt-4 space-y-3 rounded-md border p-3 text-xs" aria-label="WHMCS customer">
       <div className="flex items-center justify-between gap-2">
         <h3 className="flex items-center gap-2 font-medium"><Server className="size-3.5" aria-hidden="true" /> WHMCS</h3>
-        <span className="text-muted-foreground">{status.state ? labels[status.state] : 'Unavailable'}</span>
+        <span className="text-muted-foreground">{state ? labels[state] : 'Unavailable'}</span>
       </div>
+      {state === 'pending' && <p className="text-muted-foreground">Approval expires in {duration}.</p>}
+      {state === 'unverified' && <p className="text-muted-foreground">Verify this chat to view customer records.</p>}
       {verified && <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 break-words">
         <dt>Client ID</dt><dd>#{status.clientId}</dd>
         {customer?.account && <>
@@ -90,12 +110,12 @@ export function WhmcsCustomerPanel({ conversationId }: { conversationId: string 
           <dt>Account</dt><dd>{customer.account.status}</dd>
         </>}
         <dt>Verified</dt><dd>{new Date(status.verifiedAt ?? '').toLocaleString()}</dd>
-        <dt>Expires</dt><dd>{new Date(expiresAt ?? '').toLocaleString()}</dd>
+        <dt>Time left</dt><dd>{duration}</dd>
       </dl>}
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="outline" disabled={busy} onClick={() => void perform({ action: 'verify' })}>
-          {verified ? 'Reverify' : status.state === 'pending' ? 'Resend verification' : 'Request verification'}
-        </Button>
+        {status.available && state !== 'pending' && <Button size="sm" variant="outline" disabled={busy} onClick={() => void perform({ action: 'verify' })}>
+          {verified ? 'Reverify' : 'Request verification'}
+        </Button>}
         {verified && <>
           <Button size="sm" variant="outline" disabled={busy} onClick={() => void perform()}>{customer ? 'Refresh' : 'View records'}</Button>
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => void perform({ action: 'disconnect' })}>Disconnect</Button>

@@ -53,7 +53,7 @@ export function BisupReport() {
     ['Average API latency', latency(data.avgLatencyMs)], ['p95 API latency', latency(data.p95LatencyMs)],
     ['Responses with sources', data.withSources], ['Handoffs routed', rate(data.handoffRouted, data.handoffRequested)],
     ['Verifications confirmed', rate(events.verification_confirmed ?? 0, events.verification_requested ?? 0)],
-    ['Rejected verification callbacks', events.verification_rejected ?? 0],
+    ['Failed verification attempts', (events.verification_failed ?? 0) + (events.verification_rejected ?? 0)],
     ['Ticket operations confirmed', rate(events.ticket_confirmed ?? 0, (events.ticket_confirmed ?? 0) + (events.ticket_review_required ?? 0))],
     ['Duplicate queue entries prevented', events.duplicate_enqueue_prevented ?? 0],
     ['Customer feedback', report.customerFeedback.count ? `${report.customerFeedback.average}/5 · ${report.customerFeedback.count} ratings` : '—'],

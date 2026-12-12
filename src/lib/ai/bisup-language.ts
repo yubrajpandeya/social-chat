@@ -14,7 +14,8 @@ export function bisupLanguage(message: string, previous: BisupLanguage = 'en'): 
 
 export const LOCAL_SUPPORT_COPY = {
   en: {
-    verify: 'Sign in to your Bisup account and verify this chat using this secure link. It expires in 10 minutes.',
+    verify: 'Open this secure link, sign in to your Bisup account, and approve access for this chat.',
+    verified: 'Your Bisup account is verified for this chat.',
     unavailable: 'Our support team can help with this account request. Please wait for a team member.',
     secret: 'Please keep PINs, passwords and login codes in the Bisup client area.',
     noRecords: 'I couldn’t find a matching record in your verified account.',
@@ -28,7 +29,8 @@ export const LOCAL_SUPPORT_COPY = {
     renews: 'Renews', expires: 'Expires', due: 'Due', overdue: 'Overdue',
   },
   ne: {
-    verify: 'यो सुरक्षित लिङ्कबाट आफ्नो Bisup खातामा लगइन गरेर च्याट प्रमाणित गर्नुहोस्। लिङ्क १० मिनेटसम्म मान्य छ।',
+    verify: 'यो सुरक्षित लिङ्क खोल्नुहोस्, आफ्नो Bisup खातामा लगइन गर्नुहोस् र यो च्याटका लागि पहुँच स्वीकृत गर्नुहोस्।',
+    verified: 'यो च्याटका लागि तपाईंको Bisup खाता प्रमाणित भयो।',
     unavailable: 'यो खातासम्बन्धी अनुरोधमा हाम्रो सहायता टोलीले सहयोग गर्नेछ। कृपया केही समय पर्खनुहोस्।',
     secret: 'कृपया PIN, पासवर्ड र लगइन कोड Bisup ग्राहक पोर्टलमा मात्र प्रयोग गर्नुहोस्।',
     noRecords: 'तपाईंको प्रमाणित खातामा मिल्दो विवरण भेटिएन।',
@@ -42,7 +44,8 @@ export const LOCAL_SUPPORT_COPY = {
     renews: 'नवीकरण', expires: 'म्याद सकिने मिति', due: 'तिर्ने मिति', overdue: 'तिर्ने मिति नाघेको',
   },
   'roman-ne': {
-    verify: 'Hajur, yo secure link bata Bisup account ma login garera yo chat verify garnuhos. Link 10 minute samma matrai chalchha.',
+    verify: 'Hajur, yo secure link kholera Bisup account ma login garnuhos ani yo chat ko lagi access approve garnuhos.',
+    verified: 'Hajurko Bisup account yo chat ko lagi verify bhayo.',
     unavailable: 'Yo account ko request ma hamro support team le sahayog garchha. Ekchhin parkhinus hai.',
     secret: 'Hajur, PIN, password ra login code Bisup client area mai matrai prayog garnuhos.',
     noRecords: 'Hajurko verified account ma milne record bhetiyena.',
@@ -56,7 +59,8 @@ export const LOCAL_SUPPORT_COPY = {
     renews: 'Renewal', expires: 'Expiry', due: 'Due date', overdue: 'Due date katyo',
   },
   mixed: {
-    verify: 'Please sign in to your Bisup account. Yo secure link bata chat verify garnuhos. The link expires in 10 minutes.',
+    verify: 'Open the secure link, Bisup account ma login garnuhos, ani yo chat ko lagi access approve garnuhos.',
+    verified: 'Your Bisup account is verified for this chat.',
     unavailable: 'Yo account request hamro support team le check garchha. Please wait for a team member.',
     secret: 'Please keep your PIN, password and login codes in the Bisup client area only.',
     noRecords: 'Hajurko verified account ma matching record bhetiyena.',

@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   cleanTicketDraft, containsSupportSecret, getWhmcsConfig, TICKET_DEPARTMENTS, ticketDepartmentId,
-  validateTicketTarget, whmcsId, whmcsServices, type TicketDepartment, type TicketDraft, type WhmcsGrant,
+  ticketWritesEnabled, validateTicketTarget, whmcsId, whmcsServices, type TicketDepartment, type TicketDraft, type WhmcsGrant,
 } from '@/lib/integrations/whmcs'
 import type { BisupLanguage } from './bisup-language'
 
@@ -80,7 +80,7 @@ function availableDepartments() {
 }
 
 export async function startTicketIntake(ctx: Context): Promise<string | null> {
-  if (!availableDepartments().length) return null
+  if (!ticketWritesEnabled(ctx.config) || !ctx.grant.scopes.includes('ticket.create') || !availableDepartments().length) return null
   const { data, error } = await ctx.db.rpc('start_whmcs_ticket_intake', {
     p_account: ctx.accountId, p_conversation: ctx.conversationId, p_session: ctx.grant.id,
   })
@@ -123,7 +123,7 @@ async function prepareTicket(ctx: Context, intake: Intake, values: object): Prom
 export async function advanceTicketIntake(
   ctx: Context, intake: Intake, input: string, repeatPrompt = false,
 ): Promise<string | Prepared | null> {
-  if (ctx.grant.id !== intake.session_id || !ctx.grant.scopes.includes('ticket.create')) return null
+  if (!ticketWritesEnabled(ctx.config) || ctx.grant.id !== intake.session_id || !ctx.grant.scopes.includes('ticket.create')) return null
   const step = intake.intake_step
   const values = intake.payload ?? {}
   const text = input.trim()

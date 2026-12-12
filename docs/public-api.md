@@ -444,7 +444,7 @@ The public v1 API uses its existing API-key scopes. The channel dashboard routes
 | `POST /api/reports` | Workspace member. Loads activity by channel for inclusive UTC dates `from` and `through`. Supports optional `channelId` and `agentId`. |
 | `GET /api/integrations/whmcs/conversations/:id` | Agent in the configured workspace. Returns verification status. Append `?details` for the scoped customer snapshot during an active grant. |
 | `POST /api/integrations/whmcs/conversations/:id` | Agent. Supports `verify`, `disconnect`, `ticket-preview`, and `ticket-submit`. Ticket submission requires a recorded confirmation from the customer in this conversation. |
-| `POST /api/integrations/whmcs/verify` | Signed server-to-server verification callback. See the [Bisup Support integration contract](bisup-omnichannel.md#whmcs-module-callback-v1-pending-module-owner-confirmation). |
+| `GET /api/integrations/whmcs/cron` | Signed-addon challenge polling and notification delivery worker. Requires the `x-cron-secret` header. See the [Secure Verification v3 guide](whmcs-secure-verification-v3.md). |
 | `GET /api/ai/bisup/cron` | Server scheduler. Authenticated by `x-cron-secret`. Claims eligible queued jobs and reports worker heartbeat. |
 | `GET /api/ai/bisup/report` | Admin in the configured workspace. Returns aggregate support diagnostics. |
 | `POST /api/channels/telegram/webhook/:id` | Telegram callback authenticated by its per-channel secret header. |

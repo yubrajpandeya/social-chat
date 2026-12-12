@@ -2,7 +2,7 @@
 
 ## Deployment status
 
-Bisup Chat includes the queue, provider, verification callback, WHMCS gateway, staff sidebar, ticket workflow, and diagnostics. The support server and WHMCS module are independently deployed dependencies. Treat the callback below as a proposed integration contract until the module owner confirms it against the installed module. Confirm the upstream integration token, quota, and scope with the Bisup Support owner before enabling live auto-replies.
+Bisup Chat includes the queue, support provider, signed WHMCS verification workflow, staff sidebar, ticket workflow, and diagnostics. The support server and WHMCS addon deploy independently. Confirm the production Bisup Support token, quota, and scope with its owner. The WHMCS adapter stays disabled until the installed addon response schemas are verified.
 
 ## Bisup Support API
 
@@ -20,25 +20,9 @@ Bisup Chat has an optional server-only Bearer credential slot for the credential
 
 A handoff uses the general workspace roster in member order, with the configured fallback assignee when the roster is empty. The existing handoff transaction assigns an eligible agent, notifies the roster, pauses automation, and records activity. It sends the provider's acknowledgment once routing succeeds. A null acknowledgment leaves the thread with staff. Configure whether a resolved conversation closes in the inbox. Either choice resets the remote conversation on the next new issue.
 
-## WHMCS module callback v1, pending module-owner confirmation
+## WHMCS Secure Verification v3
 
-The module must accept a `challenge` query parameter on its HTTPS verification page. The opaque token is valid for ten minutes and maps to one workspace, channel and CRM conversation. The database stores its SHA-256 digest. The module must require an authenticated WHMCS session, a selected client account with appropriate rights, an internally validated Support PIN and explicit confirmation. Keep the PIN and any login secrets in the WHMCS session. Rate-limit PIN entry in the module and omit the challenge and PIN from access logs, analytics, and external referrers. Use the WHMCS module's own login checks and CSRF protection.
-
-The module calls `POST /api/integrations/whmcs/verify` on the same environment of Bisup Chat that issued the link. Send a UTF-8 JSON body at most 4 KiB.
-
-```json
-{
-  "version": 1,
-  "challenge": "<opaque token from the verification link>",
-  "client_id": "123",
-  "scopes": ["account", "services", "domains", "invoices", "tickets", "ticket.create", "ticket.reply"],
-  "expires_at": "2026-12-12T12:00:00Z"
-}
-```
-
-`X-Bisup-Timestamp` is the current Unix time in seconds. `X-Bisup-Signature` is lowercase hex HMAC-SHA256 of `timestamp + "." + rawRequestBody`, keyed by the dedicated `WHMCS_VERIFICATION_SIGNING_SECRET`. This secret is independent of both the WHMCS API role credential and the Bisup Support token. Sign the exact bytes submitted. Bisup Chat accepts a five-minute clock skew, atomically consumes the challenge, and caps successful grants at eight hours. A successful request returns `200 {"verified":true}`. Expired, consumed or invalid challenges return a generic 400. On an uncertain callback response, have the customer check the verification state in chat before attempting verification again.
-
-Treat a person's social name, email, phone, or identity as ordinary contact data. The inbox can read WHMCS data only for the verified client ID and permitted scopes. Agents can request or disconnect verification, view a granted account snapshot with masked email, and send a ticket preview. Workspace administrators can open the authorized client in WHMCS if an admin URL is configured. WHMCS still authenticates the staff member independently.
+Bisup Chat creates a signed challenge through the installed addon and queues delivery of WHMCS's approval link to the original conversation. The customer logs in to the WHMCS client area, selects their account, and approves access for the chat. The server polls the addon, exchanges an approved challenge once, stores the encrypted grant, then queues confirmation and any supported pending inquiry. The inbox can read only the delegated scopes of the remotely validated account. [Secure Verification v3 contract and deployment](whmcs-secure-verification-v3.md)
 
 ### Supported customer commands
 
@@ -46,7 +30,7 @@ Bisup Chat handles common account-related requests with localized templates. The
 
 | Message | Operation |
 | --- | --- |
-| `/verify` | Issue a new verification challenge |
+| `/verify` | Queue a WHMCS approval link |
 | `/account` | Account status |
 | `/services [id]` | Services, or a specific service status and renewal date |
 | `/domains [id]` | Domains, or a specific domain status and expiry |
@@ -65,20 +49,20 @@ Record ownership is checked against the active grant, including exact-ID request
 
 ## Staging deployment
 
-1. Use a disposable or designated staging Supabase project, staging HTTPS app, staging WHMCS module, test channels, and test accounts with distinct client IDs. Apply repository migrations through `083_whmcs_guided_ticket_intake.sql` in order. Keep the previous provider settings available securely for rollback.
-2. Configure the environment from `.env.example`. Use a dedicated WHMCS API role limited to `GetClientsDetails`, `GetClientsProducts`, `GetClientsDomains`, `GetInvoices`, `GetInvoice`, `GetTickets`, `GetTicket`, `OpenTicket` and `AddTicketReply`. Set only real department IDs. Configure API egress allowlisting as applicable. [WHMCS API access control](https://developers.whmcs.com/api/access-control/) and [API reference](https://developers.whmcs.com/api-reference/).
+1. Use a disposable or designated staging Supabase project, staging HTTPS app, staging WHMCS module, test channels, and test accounts with distinct client IDs. Apply repository migrations through `084_whmcs_addon_verification.sql` in order. Keep the previous provider settings available securely for rollback.
+2. Configure the signed addon settings and worker in the [Secure Verification v3 guide](whmcs-secure-verification-v3.md). Keep ticket writes disabled during verification testing.
 3. Schedule `GET /api/ai/bisup/cron` on staging every 15–30 seconds using `x-cron-secret: <AUTOMATION_CRON_SECRET>`. A scheduler supporting only minute intervals can run it every minute with higher queue latency. A 503 indicates a database or environment problem. Check the worker heartbeat and queued/review totals in **AI Agents → Usage**.
 4. Select **Bisup Support** under **AI Agents → Configuration**. Configure the general roster, opt in test channels and check the resolution setting. Use a reply cap high enough for complete test scenarios. Leave auto-reply off while running the Playground and the handoff, verification and mock ticket simulations.
 5. Have native Nepali speakers review all four explicit test modes and automatic switching. Use the brief's short ambiguous turns after a Roman Nepali or Unicode conversation, hosting inquiries, WordPress follow-ups, domain questions and escalation. Mark each applicable answer accurate or requiring correction. Have business owners verify claims and source links for current services, plans and support policies.
 6. Activate auto-reply on staging only. Test a real designated thread on WhatsApp, Messenger, Instagram, Telegram, and the website. Test concurrent messages, duplicate deliveries, history imports, a handoff with a null reply, missing roster, staff takeover during generation, and a resolved conversation followed by a new issue.
-7. Check unverified and expired grants, replay rejection, revoked access, a different customer and workspace, mismatched record IDs, and restricted scopes. Create and reply to a test ticket after confirmation. Retry the same confirmation and check that WHMCS has one write. Test interrupted provider and send requests with a stub or controlled staging proxy, then review the queue and reconcile any uncertain outcome.
+7. Check unverified and expired grants, replay rejection, revoked access, a different customer and workspace, mismatched record IDs, and restricted scopes. After separate authorization on staging, create and reply to a test ticket following customer confirmation. Repeat it and check the addon audit trail for a single write. Test interrupted provider and send requests with a stub or controlled staging proxy, then review the queue and reconcile any uncertain outcome.
 8. Record sign-off from the provider, WHMCS module owner, operations and native reviewers before enabling any customer-facing environment.
 
 ## Worker operations and rollback
 
 Social channel jobs and pending WhatsApp jobs commit with the inbound message. WhatsApp work stays pending while flows and automations decide ownership. Unsettled decisions go to staff review. The worker processes one active job per conversation in stored message order. An older webhook arriving after a newer message was already processed goes to review. Transient 429 responses use bounded backoff. A possibly processed POST is held for staff review. History lookup checks availability for a known remote ID, since the public response contract lacks a request-correlation field. Delivery with uncertain outcome is also held for review. Confirm remote state and the original social channel before resuming. The application cannot retract a send already accepted by the channel.
 
-Disable Bisup auto-reply in Configuration first and stop the staging scheduler. Staff can continue ordinary inbox replies. Revoke the remote integration credential and verification signing secret if they were exposed or if access should end. Restore the previous provider and re-enter its key and verified business configuration if rolling back. Leave additive migrations in place to preserve state and audit history. Keep the email-based WHMCS lookup retired if reverting app code. For reconciliation, authorized operators can inspect job phase, issue code, conversation ID, and ticket-action state server-side. Check WHMCS and the original channel before settling a held action. Restrict operational reports to aggregate data and record IDs. Keep audit and ticket-draft retention aligned with the organization's support retention policy.
+Disable Bisup auto-reply in Configuration first and stop the staging scheduler. Staff can continue ordinary inbox replies. Revoke the remote integration credential and addon integration secret if they were exposed or if access should end. Restore the previous provider and re-enter its key and verified business configuration if rolling back. Leave additive migrations in place to preserve state and audit history. Keep the email-based WHMCS lookup retired if reverting app code. For reconciliation, authorized operators can inspect job phase, issue code, conversation ID, and ticket-action state server-side. Check WHMCS and the original channel before settling a held action. Restrict operational reports to aggregate data and record IDs. Keep audit and ticket-draft retention aligned with the organization's support retention policy.
 
 ## Versioned knowledge workflow on the support server
 
@@ -90,4 +74,4 @@ Maintain published coverage for shared and reseller hosting, VPS and Nepal VPS, 
 
 Run `npm exec -- next typegen`, `npm run typecheck`, `npm test`, and `npm run build`. Run `supabase/tests/bisup_omnichannel.sql` with a privileged connection to a **disposable** database after applying the migrations, for example `psql -v ON_ERROR_STOP=1 -f supabase/tests/bisup_omnichannel.sql`. It covers the queue, duplicate IDs, takeover, workspace and record boundaries in the database, challenge replay, ticket confirmation claims, per-workspace quotas, and app-role grants. Tests roll back their fixtures.
 
-Local validation passed 2,018 automated tests and the Next.js production build using placeholder public Supabase settings. The PostgreSQL run applied all 81 repository migrations to PGlite with stock PostgreSQL extensions and minimal Supabase auth/storage fixtures. The integration SQL passed. The live provider OpenAPI and health endpoint were reachable. Staging with hosted Supabase, the WHMCS module, real channel connections, and native-speaker review remains part of activation.
+See the [Secure Verification v3 guide](whmcs-secure-verification-v3.md) for this release’s validation results and compatibility checks.

@@ -47,11 +47,15 @@ export async function sendChannelReply(db: SupabaseClient, args: {
 
 export async function deliverSupportText(db: SupabaseClient, args: {
   accountId: string; channelId: string; conversationId: string; receivedAt: string; reply: string; aiGenerated?: boolean
+  requireWholeText?: boolean
 }) {
   const { accountId, channelId, conversationId, receivedAt, reply, aiGenerated = true } = args
   const { data: channel, error } = await db.from('channels').select('kind, meta_paused_at, meta_disconnected_at')
     .eq('account_id', accountId).eq('id', channelId).eq('connected', true).maybeSingle()
   if (error || !channel || channel.meta_paused_at || channel.meta_disconnected_at) throw new Error('Channel is unavailable')
+  if (args.requireWholeText && reply.length > (isSocialKind(channel.kind) ? 1000 : 4096)) {
+    throw new Error('The message exceeds the channel limit.')
+  }
   const { data: conv } = await db.from('conversations').select('contact_id,user_id')
     .eq('id', conversationId).eq('account_id', accountId).eq('channel_id', channelId).maybeSingle()
   if (!conv) throw new Error('Conversation is unavailable')

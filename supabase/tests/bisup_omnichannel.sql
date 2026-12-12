@@ -17,7 +17,9 @@ DECLARE
   first_job public.support_provider_jobs%ROWTYPE;
   second_job public.support_provider_jobs%ROWTYPE;
   pending_count int;
-  grant_id uuid;
+  grant_id uuid := gen_random_uuid();
+  addon_job uuid;
+  addon_lease uuid;
   action_id uuid;
   wa_job uuid;
   inbound uuid;
@@ -72,14 +74,32 @@ BEGIN
   UPDATE public.conversations SET ai_autoreply_disabled = false WHERE id = thread;
   ASSERT (SELECT remote_id IS NULL FROM public.support_provider_conversations WHERE conversation_id = thread);
 
-  ASSERT NOT public.create_whmcs_challenge(a,other_thread,'wrong-workspace');
-  ASSERT public.create_whmcs_challenge(a,thread,'old');
-  ASSERT public.create_whmcs_challenge(a,thread,'new');
-  ASSERT NOT public.confirm_whmcs_challenge(b,'new','451',ARRAY['account'], now() + interval '1 hour');
-  ASSERT NOT public.confirm_whmcs_challenge(a,'old','451',ARRAY['account'], now() + interval '1 hour');
-  ASSERT public.confirm_whmcs_challenge(a,'new','451',ARRAY['account','ticket.create'], now() + interval '1 hour');
-  ASSERT NOT public.confirm_whmcs_challenge(a,'new','452',ARRAY['account'], now() + interval '1 hour');
-  SELECT id INTO STRICT grant_id FROM public.whmcs_verified_sessions WHERE conversation_id = thread;
+  ASSERT NOT EXISTS (SELECT 1 FROM public.reserve_whmcs_addon_challenge(a,other_thread,'en',now(),'account',NULL));
+  SELECT id INTO STRICT addon_job FROM public.reserve_whmcs_addon_challenge(a,thread,'en',now(),'account',NULL);
+  ASSERT NOT EXISTS (SELECT 1 FROM public.reserve_whmcs_addon_challenge(a,thread,'en',now(),'invoices','123'));
+  ASSERT (SELECT inquiry = 'invoices' AND record_id = '123' FROM public.whmcs_addon_challenges WHERE id = addon_job);
+  UPDATE public.whmcs_addon_challenges SET external_id=repeat('a',64),state='pending',step='link',
+    expires_at=clock_timestamp()+interval '5 minutes' WHERE id=addon_job;
+  ASSERT NOT EXISTS (SELECT 1 FROM public.claim_whmcs_addon_work(b));
+  SELECT lease_id INTO STRICT addon_lease FROM public.claim_whmcs_addon_work(a) WHERE id=addon_job AND step='link_sending';
+  ASSERT NOT EXISTS (SELECT 1 FROM public.claim_whmcs_addon_work(a));
+  UPDATE public.whmcs_addon_challenges SET step='poll', lease_until=clock_timestamp()-interval '1 second' WHERE id=addon_job;
+  SELECT lease_id INTO STRICT addon_lease FROM public.claim_whmcs_addon_work(a) WHERE id=addon_job AND step='poll';
+  ASSERT NOT EXISTS (SELECT 1 FROM public.claim_whmcs_addon_work(a));
+  UPDATE public.whmcs_addon_challenges SET state='approved',step='exchange' WHERE id=addon_job;
+  ASSERT NOT public.complete_whmcs_addon_exchange(addon_job,gen_random_uuid(),grant_id,'451','81',
+    ARRAY['account','ticket.create'],now()+interval '2 hours','encrypted-test-fixture');
+  ASSERT public.complete_whmcs_addon_exchange(addon_job,addon_lease,grant_id,'451','81',
+    ARRAY['account','ticket.create'],now()+interval '2 hours','encrypted-test-fixture');
+  ASSERT NOT public.complete_whmcs_addon_exchange(addon_job,addon_lease,gen_random_uuid(),'452','81',
+    ARRAY['account'],now()+interval '2 hours','another-fixture');
+  ASSERT (SELECT addon_user_id='81' AND expires_at <= clock_timestamp()+interval '30 minutes'
+    FROM public.whmcs_verified_sessions WHERE id=grant_id);
+  SELECT lease_id INTO STRICT addon_lease FROM public.claim_whmcs_addon_work(a) WHERE id=addon_job AND step='notify_sending';
+  ASSERT NOT EXISTS (SELECT 1 FROM public.claim_whmcs_addon_work(a));
+  UPDATE public.whmcs_addon_challenges SET lease_until=clock_timestamp()-interval '1 second' WHERE id=addon_job;
+  ASSERT NOT EXISTS (SELECT 1 FROM public.claim_whmcs_addon_work(a)), 'a stranded send is never replayed';
+  ASSERT (SELECT state='verified' AND step='done' AND inquiry IS NULL FROM public.whmcs_addon_challenges WHERE id=addon_job);
   action_id := public.stage_whmcs_ticket(a,thread,grant_id,'ticket.create','{"subject":"Fixture"}');
   ASSERT action_id IS NOT NULL;
   ASSERT public.stage_whmcs_ticket(a,other_thread,grant_id,'ticket.create','{}') IS NULL;
@@ -112,7 +132,9 @@ BEGIN
   ASSERT NOT public.advance_whmcs_ticket_intake(a,thread,action_id,'subject','description','{}');
   UPDATE public.conversations SET ai_autoreply_disabled = false WHERE id = thread;
 
-  PERFORM public.revoke_whmcs_session(a,thread);
+  ASSERT NOT public.retire_whmcs_addon_session(b,thread,grant_id,'revoked');
+  ASSERT public.retire_whmcs_addon_session(a,thread,grant_id,'revoked');
+  ASSERT (SELECT encrypted_grant IS NULL FROM public.whmcs_verified_sessions WHERE id=grant_id);
   ASSERT (SELECT revoked_at IS NOT NULL FROM public.whmcs_verified_sessions WHERE id = grant_id);
   ASSERT (SELECT state = 'cancelled' AND payload IS NULL FROM public.whmcs_action_requests WHERE id = action_id);
   ASSERT public.stage_whmcs_ticket(a,thread,grant_id,'ticket.create','{}') IS NULL;
@@ -146,7 +168,9 @@ BEGIN
   ASSERT NOT has_function_privilege('authenticated','public.start_whmcs_ticket_intake(uuid,uuid,uuid)','EXECUTE');
 
   SET LOCAL ROLE service_role;
-  ASSERT public.create_whmcs_challenge(a,thread,'service-role-challenge');
+  ASSERT NOT has_function_privilege('service_role','public.confirm_whmcs_challenge(uuid,text,text,text[],timestamptz)','EXECUTE');
+  ASSERT NOT has_table_privilege('authenticated','public.whmcs_addon_challenges','SELECT');
+  ASSERT EXISTS (SELECT 1 FROM public.reserve_whmcs_addon_challenge(a,thread,'en',now(),NULL,NULL));
   ASSERT NOT public.enqueue_bisup_support(a,wa_thread,'wamid.fixture2');
   ASSERT public.bisup_support_report(a,now() - interval '1 day') #>> '{jobs,p95LatencyMs}' = '250';
   RESET ROLE;

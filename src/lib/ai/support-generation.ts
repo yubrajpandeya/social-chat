@@ -19,7 +19,7 @@ export async function generateSupportReply(args: {
   authorizedAccountContext?: string
 }) {
   const { db, accountId, config, messages, mode, testLanguage, authorizedAccountContext } = args
-  const safeMessages = accountId === process.env.WHMCS_WORKSPACE_ID ? messages.map(message =>
+  const safeMessages = accountId === process.env.BISUP_WORKSPACE ? messages.map(message =>
     containsSupportSecret(message.content) ? { ...message, content: '[Sensitive message omitted]' } : message) : messages
   const knowledge = args.useKnowledge === false ? [] : await retrieveKnowledge(db, accountId, config, latestUserMessage(safeMessages))
   const systemPrompt = buildSystemPrompt({

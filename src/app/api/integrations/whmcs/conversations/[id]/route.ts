@@ -1,8 +1,8 @@
 import { ForbiddenError, UnauthorizedError, requireRole, toErrorResponse } from '@/lib/auth/account'
 import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit'
 import { supabaseAdmin } from '@/lib/ai/admin-client'
-import { cleanTicketDraft, getWhmcsConfig, getWhmcsCustomer } from '@/lib/integrations/whmcs'
-import { issueVerification, uuid, verificationConfig, verificationState } from '@/lib/integrations/whmcs-verification'
+import { cleanTicketDraft, getWhmcsConfig, getWhmcsCustomer, ticketWritesEnabled } from '@/lib/integrations/whmcs'
+import { disconnectVerification, issueVerification, uuid, verificationState } from '@/lib/integrations/whmcs-verification'
 import { confirmTicket, stageTicket } from '@/lib/integrations/whmcs-tickets'
 import { deliverSupportText } from '@/lib/ai/support-delivery'
 import { ticketPreview } from '@/lib/ai/bisup-account-reply'
@@ -18,7 +18,10 @@ async function handle(request: Request, { params }: Params, write: boolean) {
     const { id } = await params
     if (!uuid(id)) return respond({ error: 'Conversation not found.' }, 404)
     const config = getWhmcsConfig(accountId)
-    if (!config || !verificationConfig(accountId)) return respond({ configured: false })
+    if (!config) {
+      if (accountId !== process.env.BISUP_WORKSPACE) return respond({ configured: false })
+      return respond({ configured: true, available: false, state: 'unavailable', error: 'WHMCS verification is unavailable.' }, write ? 503 : 200)
+    }
     const limit = checkRateLimit(`whmcs:${userId}`, { limit: 30, windowMs: 60_000 })
     if (!limit.success) return rateLimitResponse(limit)
     const { data: conv, error } = await supabase.from('conversations').select('id,channel_id,last_inbound_at')
@@ -27,35 +30,42 @@ async function handle(request: Request, { params }: Params, write: boolean) {
     if (!conv?.channel_id) return respond({ error: 'Conversation not found.' }, 404)
     const db = supabaseAdmin()
     if (!write) {
-      const { state, grant } = await verificationState(db, accountId, id)
-      if (!grant) return respond({ configured: true, state })
+      const { state, grant, challengeExpiresAt } = await verificationState(db, accountId, id)
+      if (!grant) return respond({ configured: true, available: true, state, challengeExpiresAt })
       const details = new URL(request.url).searchParams.has('details')
       const customer = details ? await getWhmcsCustomer(config, grant) : undefined
       const current = await verificationState(db, accountId, id)
-      if (current.grant?.id !== grant.id) return respond({ configured: true, state: current.state })
+      if (current.grant?.id !== grant.id) return respond({ configured: true, available: true, state: current.state })
+      if (customer && !grant.scopes.every(scope => current.grant?.scopes.includes(scope))) {
+        return respond({ error: 'WHMCS permissions changed. Refresh and try again.' }, 409)
+      }
       const { data: action, error: actionError } = await db.from('whmcs_action_requests').select('id,state,expires_at')
         .eq('conversation_id', id).eq('session_id', grant.id).in('state', ['collecting','draft','submitting','review'])
         .order('created_at', { ascending: false }).limit(1).maybeSingle()
       if (actionError) throw actionError
       const admin = URL.parse(process.env.WHMCS_ADMIN_BASE_URL ?? '')
       let adminUrl
-      if (hasMinRole(role, 'admin') && grant.scopes.includes('account') && admin?.origin === config.portal.origin &&
+      if (hasMinRole(role, 'admin') && current.grant.scopes.includes('account') && admin?.origin === config.portal.origin &&
           !admin.username && !admin.password && !admin.hash && !admin.search) {
         admin.pathname = admin.pathname.replace(/\/+$/, '') + '/'
         const target = new URL('clientssummary.php', admin)
         target.searchParams.set('userid', grant.client_id)
         adminUrl = target.href
       }
-      return respond({ configured: true, state, verifiedAt: grant.verified_at, expiresAt: grant.expires_at,
-        customer, adminUrl, action, clientId: grant.client_id, canCreateTicket: grant.scopes.includes('ticket.create') })
+      const writes = ticketWritesEnabled(config)
+      return respond({ configured: true, available: true, state, verifiedAt: current.grant.verified_at, expiresAt: current.grant.expires_at,
+        customer, adminUrl, action: writes ? action : null, clientId: current.grant.client_id,
+        canCreateTicket: writes && current.grant.scopes.includes('ticket.create') })
     }
 
     const body = await request.json().catch(() => null)
     if (!body || typeof body !== 'object') return respond({ error: 'Invalid request.' }, 400)
     if (body.action === 'disconnect') {
-      const revoked = await db.rpc('revoke_whmcs_session', { p_account: accountId, p_conversation: id })
-      if (revoked.error) throw revoked.error
+      if (!await disconnectVerification(db, config, id)) return respond({ error: 'WHMCS could not confirm disconnection.' }, 503)
       return respond({ configured: true, state: 'revoked' })
+    }
+    if (['ticket-preview','ticket-submit'].includes(body.action) && !ticketWritesEnabled(config)) {
+      return respond({ error: 'WHMCS ticket writes are disabled.' }, 403)
     }
     const recent = await db.from('messages').select('id,created_at,content_text')
       .eq('conversation_id', id).eq('sender_type', 'customer').eq('is_historical', false)
@@ -66,10 +76,14 @@ async function handle(request: Request, { params }: Params, write: boolean) {
       receivedAt: recent.data!.created_at, reply, aiGenerated: false })
     const language = bisupLanguage(recent.data.content_text ?? '')
     if (body.action === 'verify') {
-      const url = await issueVerification(db, accountId, id)
-      if (!url) return respond({ error: 'Verification is unavailable.' }, 409)
-      await send(supportCopy(language).verify + '\n' + url)
-      return respond({ configured: true, state: 'pending', sent: true })
+      const current = await verificationState(db, accountId, id)
+      if ((current.state === 'unavailable' && !current.retryableChallenge) ||
+          (current.grant && !await disconnectVerification(db, config, id))) {
+        return respond({ error: 'Verification is temporarily unavailable.' }, 503)
+      }
+      const result = await issueVerification(db, config, { conversationId: id, inboundAt: recent.data.created_at, language })
+      if (result === 'unavailable') return respond({ error: 'Verification is temporarily unavailable.' }, 503)
+      return respond({ configured: true, available: true, state: 'pending', queued: true }, 202)
     }
     if (body.action === 'ticket-preview') {
       const draft = cleanTicketDraft(body.draft)

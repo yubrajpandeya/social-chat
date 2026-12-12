@@ -68,13 +68,12 @@ async function runJob(db: Db, job: Job) {
   let handoff = false
   let resolved = false
   let grantId: string | undefined
-  const local = await bisupAccountReply(db, { accountId, conversationId, messageId: job.message_id, message, language })
+  const local = await bisupAccountReply(db, { accountId, conversationId, messageId: job.message_id, message, language, receivedAt: job.message_at })
   if (local) {
     reply = local.reply
     grantId = local.grantId
-    // Customer data and one-time links already belong to the channel's inbox record.
     const saved = await db.from('support_provider_jobs').update({
-      reply: local.ephemeral || grantId ? null : reply, issue_code: 'local_account_action',
+      reply: grantId ? null : reply, issue_code: 'local_account_action',
     }).eq('id', job.id).eq('phase', 'processing')
     if (saved.error) throw saved.error
     const frontier = await db.from('support_provider_conversations').update({ last_inbound_id: job.message_id,

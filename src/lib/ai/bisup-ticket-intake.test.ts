@@ -1,7 +1,13 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WhmcsGrant } from '@/lib/integrations/whmcs'
+import { fixtureChannel, fixtureConversation, fixtureExpiry, fixtureIdentity, fixtureWorkspace } from '@/lib/integrations/whmcs-addon.fixture'
 import { bisupAccountReply } from './bisup-account-reply'
+
+vi.mock('@/lib/integrations/whmcs-addon-contract', async () => ({
+  installedWhmcsContract: () => fixtureContract,
+}))
+import { fixtureContract } from '@/lib/integrations/whmcs-addon.fixture'
 
 const mock = vi.hoisted(() => ({ verification: vi.fn() }))
 vi.mock('@/lib/integrations/whmcs-verification', () => ({
@@ -10,7 +16,8 @@ vi.mock('@/lib/integrations/whmcs-verification', () => ({
 
 const requestId = '11111111-2222-3333-4444-555555555555'
 const grant: WhmcsGrant = {
-  id: 'grant-1', client_id: '12', scopes: ['services','ticket.create'],
+  id: 'grant-1', account_id: fixtureWorkspace, channel_id: fixtureChannel, conversation_id: fixtureConversation,
+  client_id: '12', addon_user_id: '21', token: 'synthetic-grant', scopes: ['services','ticket.create'],
   verified_at: new Date().toISOString(), expires_at: new Date(Date.now() + 60_000).toISOString(), revoked_at: null,
 }
 
@@ -50,27 +57,30 @@ function harness() {
     maybeSingle: async () => ({ data: draft?.state === 'collecting' ? draft : null }),
   }
   const db = { rpc, from: () => query } as unknown as SupabaseClient
-  const post = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
-    const body = init?.body as URLSearchParams
-    const action = body.get('action')
-    if (action === 'GetClientsProducts') return Response.json({ result: 'success', products: { product: [
-      { id: '42', clientid: '12', name: 'WordPress Hosting' },
-      { id: '43', clientid: '13', name: 'Other client' },
-    ] } })
-    if (action === 'OpenTicket') return Response.json({ result: 'success', id: 60, tid: '123456' })
-    throw new Error('Unexpected WHMCS command ' + action)
+  const post = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+    const route = (url as URL).searchParams.get('route')
+    const own = { id: '42', client: '12', name: 'WordPress Hosting', status: 'Active', domain: '', renewal: '' }
+    const other = { ...own, id: '43', client: '13', name: 'Other client' }
+    if (route === '/api/v1/support/services') return Response.json({ fixture_records: [own, other] })
+    if (route === '/api/v1/support/services/42') return Response.json({ fixture_record: own })
+    if (route === '/api/v1/support/services/43') return Response.json({ fixture_record: other })
+    if (route === '/api/v1/support/sessions/validate') return Response.json({ fixture_session: { status: 'valid', ...fixtureIdentity() } })
+    if (route === '/api/v1/support/tickets') return Response.json({ fixture_ticket_result: { id: '60', number: '123456' } })
+    throw new Error('Unexpected synthetic WHMCS route ' + route)
   })
-  const send = (message: string, language: 'en' | 'roman-ne' = 'en') =>
-    bisupAccountReply(db, { accountId: 'workspace', conversationId: 'thread', messageId: 'message', message, language })
+  const send = (message: string, language: 'en' | 'roman-ne' = 'en') => bisupAccountReply(db, {
+    accountId: fixtureWorkspace, conversationId: fixtureConversation, messageId: 'message', message, language, receivedAt: fixtureExpiry(),
+  })
   return { send, post, rpc, state: () => draft?.state }
 }
 
 beforeEach(() => {
   mock.verification.mockReset().mockResolvedValue({ state: 'verified', grant })
-  vi.stubEnv('WHMCS_WORKSPACE_ID', 'workspace')
-  vi.stubEnv('WHMCS_API_IDENTIFIER', 'fixture')
-  vi.stubEnv('WHMCS_API_SECRET', 'fixture')
-  vi.stubEnv('WHMCS_BASE_URL', 'https://portal.example.test')
+  vi.stubEnv('BISUP_WORKSPACE', fixtureWorkspace)
+  vi.stubEnv('BISUP_INTEGRATION', 'fixture')
+  vi.stubEnv('BISUP_SECRET', 'd3'.repeat(32))
+  vi.stubEnv('BISUP_WHMCS_TICKET_WRITES', 'true')
+  vi.stubEnv('WHMCS_URL', 'https://portal.example.test')
   vi.stubEnv('WHMCS_DEPARTMENT_TECHNICAL', '5')
 })
 
@@ -92,14 +102,16 @@ describe('guided WHMCS ticket intake', () => {
     expect(preview).toContain('CONFIRM ' + requestId)
     expect(preview).toContain('Website returning 503')
     expect(state()).toBe('draft')
-    const actions = () => post.mock.calls.map(([, init]) => (init?.body as URLSearchParams).get('action'))
-    expect(actions()).not.toContain('OpenTicket')
+    const actions = () => post.mock.calls.map(([url]) => (url as URL).searchParams.get('route'))
+    expect(actions()).not.toContain('/api/v1/support/tickets')
 
     expect((await send('CONFIRM ' + requestId))?.reply).toContain('#123456')
     expect((await send('CONFIRM ' + requestId))?.reply).not.toContain('#123456')
-    expect(actions().filter(action => action === 'OpenTicket')).toHaveLength(1)
-    const ticket = post.mock.calls.find(([, init]) => (init?.body as URLSearchParams).get('action') === 'OpenTicket')
-    expect(Object.fromEntries(ticket?.[1]?.body as URLSearchParams)).toMatchObject({ clientid: '12', serviceid: '42', deptid: '5' })
+    expect(actions().filter(action => action === '/api/v1/support/tickets')).toHaveLength(1)
+    const ticket = post.mock.calls.find(([url]) => (url as URL).searchParams.get('route') === '/api/v1/support/tickets')
+    expect(JSON.parse(String(ticket?.[1]?.body))).toMatchObject({
+      fixture_ticket: { serviceId: '42', departmentId: '5' }, fixture_idempotency_key: requestId,
+    })
     expect(rpc).toHaveBeenCalledWith('finish_whmcs_ticket', { p_request: requestId, p_ticket_id: '60', p_number: '123456' })
   })
 
@@ -115,7 +127,7 @@ describe('guided WHMCS ticket intake', () => {
     expect(state()).toBe('collecting')
     expect((await send('/cancel-ticket'))?.reply).toContain('discarded')
     expect(state()).toBeUndefined()
-    expect(post.mock.calls.every(([, init]) => (init?.body as URLSearchParams).get('action') !== 'OpenTicket')).toBe(true)
+    expect(post.mock.calls.every(([url]) => (url as URL).searchParams.get('route') !== '/api/v1/support/tickets')).toBe(true)
   })
 
   it('requires no service selection when the verified grant lacks the services scope', async () => {
@@ -125,6 +137,6 @@ describe('guided WHMCS ticket intake', () => {
     await send('Site error')
     await send('The site shows a 503')
     expect((await send('technical'))?.reply).toContain('CONFIRM ' + requestId)
-    expect(post).not.toHaveBeenCalled()
+    expect(post.mock.calls.every(([url]) => (url as URL).searchParams.get('route') === '/api/v1/support/sessions/validate')).toBe(true)
   })
 })

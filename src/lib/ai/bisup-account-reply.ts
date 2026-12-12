@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { cleanTicketDraft, containsSupportSecret, getWhmcsConfig, whmcsAccount, whmcsDomains, whmcsInvoices,
-  whmcsServices, whmcsTickets, type TicketDraft, type WhmcsScope } from '@/lib/integrations/whmcs'
-import { issueVerification, verificationState } from '@/lib/integrations/whmcs-verification'
+  whmcsServices, whmcsTickets, ticketWritesEnabled, type AccountScope, type TicketDraft, type WhmcsConfig, type WhmcsGrant, type WhmcsScope } from '@/lib/integrations/whmcs'
+import { disconnectVerification, issueVerification, verificationState } from '@/lib/integrations/whmcs-verification'
 import { confirmTicket, stageTicket } from '@/lib/integrations/whmcs-tickets'
 import { supportCopy, type BisupLanguage } from './bisup-language'
 import { activeWhmcsTicketIntake, advanceTicketIntake, cancelTicketDraft, startTicketIntake } from './bisup-ticket-intake'
@@ -53,9 +53,9 @@ export function ticketPreview(draft: TicketDraft, requestId: string, language: B
 }
 
 export async function bisupAccountReply(db: SupabaseClient, args: {
-  accountId: string; conversationId: string; messageId: string; message: string; language: BisupLanguage
-}): Promise<{ reply: string; grantId?: string; ephemeral?: boolean } | null> {
-  const { accountId, conversationId, messageId, message, language } = args
+  accountId: string; conversationId: string; messageId: string; message: string; language: BisupLanguage; receivedAt: string
+}): Promise<{ reply: string | null; grantId?: string } | null> {
+  const { accountId, conversationId, messageId, message, language, receivedAt } = args
   const target = accountIntent(message)
   const copy = supportCopy(language)
   const { intent, id } = target ?? {}
@@ -68,12 +68,18 @@ export async function bisupAccountReply(db: SupabaseClient, args: {
   if (!intent && !intake) return null
   if (intent === 'staff' && !intake) return { reply: copy.unavailable }
 
-  const { grant, state } = await verificationState(db, accountId, conversationId)
+  if ((intent === 'ticket.create' || intent === 'ticket.reply' || intent === 'confirm') && !ticketWritesEnabled(config)) {
+    return { reply: copy.ticketUnavailable }
+  }
+  const { grant, state, retryableChallenge } = await verificationState(db, accountId, conversationId)
   if (!grant || intent === 'verify') {
-    // A customer can explicitly reissue a link if the original is unavailable.
-    if (state === 'pending' && intent !== 'verify') return { reply: copy.verify.split('. ')[0] + '.' }
-    const url = await issueVerification(db, accountId, conversationId)
-    return url ? { reply: copy.verify + '\n' + url, ephemeral: true } : { reply: copy.unavailable }
+    if (state === 'unavailable' && !retryableChallenge) return { reply: copy.unavailable }
+    if (grant && !await disconnectVerification(db, config, conversationId)) return { reply: copy.unavailable }
+    const inquiry = intent === 'account' || intent === 'services' || intent === 'domains' ||
+      intent === 'invoices' || intent === 'tickets' || intent === 'ticket.create' || intent === 'ticket.reply' ? intent : undefined
+    const result = await issueVerification(db, config, { conversationId, inboundAt: receivedAt, language, inquiry, recordId: id })
+    // The worker owns delivery of the approval link to this conversation.
+    return { reply: result === 'unavailable' ? copy.unavailable : null }
   }
   const grantId = grant.id
   const context = { db, accountId, conversationId, config, grant, language }
@@ -100,9 +106,14 @@ export async function bisupAccountReply(db: SupabaseClient, args: {
     return requestId ? { grantId, reply: ticketPreview(draft, requestId, language) } : { reply: copy.ticketUnavailable }
   }
 
+  return { grantId, reply: await answerVerifiedInquiry(config, grant, intent, id, language) }
+}
+
+export async function answerVerifiedInquiry(config: WhmcsConfig, grant: WhmcsGrant, intent: AccountScope, id: string | undefined, language: BisupLanguage) {
+  const copy = supportCopy(language)
   if (intent === 'account') {
     const account = await whmcsAccount(config, grant)
-    return { grantId, reply: `${copy.summary} · ${account.status}` }
+    return `${copy.summary} · ${account.status}`
   }
   const lines = (await (async () => {
     switch (intent) {
@@ -117,5 +128,5 @@ export async function bisupAccountReply(db: SupabaseClient, args: {
       case 'tickets': return (await whmcsTickets(config, grant, id)).map(item => [`#${item.id}`, item.status])
     }
   })()).slice(0, 5).map(parts => parts.filter(Boolean).join(' · '))
-  return { grantId, reply: lines.length ? [copy[intent], ...lines].join('\n') : copy.noRecords }
+  return lines.length ? [copy[intent], ...lines].join('\n') : copy.noRecords
 }

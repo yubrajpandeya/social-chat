@@ -1,116 +1,128 @@
-type Row = Record<string, unknown>
-type Command = 'GetClientsDetails' | 'GetClientsProducts' | 'GetClientsDomains' | 'GetInvoices' |
-  'GetInvoice' | 'GetTickets' | 'GetTicket' | 'OpenTicket' | 'AddTicketReply'
-export const WHMCS_SCOPES = ['account', 'services', 'domains', 'invoices', 'tickets', 'ticket.create', 'ticket.reply'] as const
-export type WhmcsScope = typeof WHMCS_SCOPES[number]
-export type WhmcsGrant = { id: string; client_id: string; scopes: WhmcsScope[]; verified_at: string; expires_at: string; revoked_at: string | null }
-type Config = { endpoint: URL; portal: URL; identifier: string; secret: string }
+import { getWhmcsAddonConfig, requestWhmcsAddon, WHMCS_SUPPORT_PATH } from './whmcs-addon-client'
+import { installedWhmcsContract, type AddonIdentity, type OwnedRecord, type RecordKind, type WhmcsRecords } from './whmcs-addon-contract'
 
-export function getWhmcsConfig(accountId: string): Config | null {
-  const { WHMCS_WORKSPACE_ID, WHMCS_API_IDENTIFIER, WHMCS_API_SECRET, WHMCS_BASE_URL } = process.env
-  if (accountId !== WHMCS_WORKSPACE_ID || !WHMCS_API_IDENTIFIER || !WHMCS_API_SECRET) return null
-  const portal = URL.parse(WHMCS_BASE_URL || 'https://my.bisup.com')
-  if (!portal || portal.protocol !== 'https:' || portal.username || portal.password || portal.search || portal.hash) return null
-  portal.pathname = portal.pathname.replace(/\/+$/, '') + '/'
-  return { portal, endpoint: new URL('includes/api.php', portal), identifier: WHMCS_API_IDENTIFIER, secret: WHMCS_API_SECRET }
+const scopeMap = {
+  account: 'account:read', services: 'services:read', domains: 'domains:read',
+  invoices: 'invoices:read', tickets: 'tickets:read',
+} as const
+export type AccountScope = keyof typeof scopeMap
+export type WhmcsScope = AccountScope | 'ticket.create' | 'ticket.reply'
+export const addonReadScopes = Object.values(scopeMap)
+export type WhmcsGrant = {
+  id: string; account_id: string; channel_id: string; conversation_id: string
+  client_id: string; addon_user_id: string; scopes: WhmcsScope[]
+  verified_at: string; expires_at: string; revoked_at: string | null
+  token: string
 }
 
+export function getWhmcsConfig(accountId: string) {
+  const addon = getWhmcsAddonConfig(accountId)
+  const contract = installedWhmcsContract()
+  if (!addon || !contract) return null
+  return { addon, contract, portal: new URL('../../../', addon.endpoint) }
+}
+
+export type WhmcsConfig = NonNullable<ReturnType<typeof getWhmcsConfig>>
 export const whmcsId = (value: unknown): value is string => typeof value === 'string' && /^[1-9][0-9]{0,15}$/.test(value)
-const row = (value: unknown): Row => value && typeof value === 'object' && !Array.isArray(value) ? value as Row : {}
-const field = (value: unknown) => typeof value === 'string' || typeof value === 'number' ? String(value).trim().slice(0, 300) : ''
-const date = (value: unknown) => /^\d{4}-\d{2}-\d{2}$/.test(field(value)) && field(value) !== '0000-00-00' ? field(value) : ''
-const amount = (value: unknown) => /^-?\d+(\.\d{1,4})?$/.test(field(value)) ? field(value) : ''
-const currency = (value: unknown) => /^[A-Z]{3}$/.test(field(value)) ? field(value) : ''
+const row = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 
-async function request(config: Config, action: Command, params: Record<string, string>) {
-  const response = await fetch(config.endpoint, {
-    method: 'POST', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(8000),
-    body: new URLSearchParams({ ...params, action, username: config.identifier, password: config.secret, responsetype: 'json' }),
-  })
-  if (!response.ok) throw new Error('WHMCS returned an HTTP error.')
-  const result = row(await response.json())
-  if (result.result !== 'success') throw new Error('WHMCS did not confirm the request.')
-  return result
+export function mapWhmcsScopes(config: WhmcsConfig, scopes: string[]): WhmcsScope[] {
+  const allowed: WhmcsScope[] = []
+  for (const scope of Object.keys(scopeMap) as AccountScope[]) {
+    if (scopes.includes(scopeMap[scope])) allowed.push(scope)
+  }
+  const ticket = config.contract.ticket
+  if (ticket) {
+    if (scopes.includes(ticket.createScope)) allowed.push('ticket.create')
+    if (scopes.includes(ticket.replyScope)) allowed.push('ticket.reply')
+  }
+  return allowed
 }
 
-async function ownedRows(config: Config, action: Command, params: Record<string, string>,
-  wrapper: string, key: string, owner: string, clientId: string) {
-  const output: Row[] = []
-  for (let offset = 0; offset < 200; offset += 50) {
-    const response = await request(config, action, { ...params, limitstart: String(offset), limitnum: '50' })
-    const values = row(response[wrapper])[key]
-    const rows = Array.isArray(values) ? values : Object.keys(row(values)).length ? [values] : []
-    output.push(...rows.map(row).filter(item => field(item[owner]) === clientId && whmcsId(field(item.id))))
-    if (offset + 50 >= Number(response.totalresults) || rows.length === 0 || !Number.isFinite(Number(response.totalresults))) break
+export function ticketWritesEnabled(config: WhmcsConfig) {
+  return process.env.BISUP_WHMCS_TICKET_WRITES === 'true' && config.contract.ticket !== undefined
+}
+
+function validLocalGrant(config: WhmcsConfig, grant: WhmcsGrant) {
+  return grant.account_id === config.addon.workspace && !grant.revoked_at &&
+    Date.parse(grant.expires_at) > Date.now() && whmcsId(grant.client_id) && whmcsId(grant.addon_user_id)
+}
+
+export type Validation = { state: 'valid'; scopes: WhmcsScope[]; expiresAt: string } | { state: 'expired' | 'revoked' }
+
+export async function validateWhmcsGrant(config: WhmcsConfig, grant: WhmcsGrant): Promise<Validation> {
+  if (!validLocalGrant(config, grant)) return { state: grant.revoked_at ? 'revoked' : 'expired' }
+  const raw = await requestWhmcsAddon(config.addon, { method: 'POST', logicalPath: WHMCS_SUPPORT_PATH + '/sessions/validate',
+    conversation: grant.conversation_id, grant: grant.token })
+  const session = config.contract.session(raw)
+  if (session.state !== 'valid') return session
+  const { identity } = session
+  if (identity.clientId !== grant.client_id || identity.userId !== grant.addon_user_id) return { state: 'revoked' }
+  const expires = Math.min(Date.parse(identity.expiresAt), Date.parse(grant.expires_at))
+  if (!(expires > Date.now())) return { state: 'expired' }
+  return { state: 'valid', expiresAt: new Date(expires).toISOString(),
+    scopes: mapWhmcsScopes(config, identity.scopes).filter(scope => grant.scopes.includes(scope)) }
+}
+
+function grantRequest(config: WhmcsConfig, grant: WhmcsGrant, logicalPath: string, method: 'GET' | 'POST', body?: object) {
+  return requestWhmcsAddon(config.addon, { method, logicalPath, conversation: grant.conversation_id, grant: grant.token, body })
+}
+
+async function assertScope(config: WhmcsConfig, grant: WhmcsGrant, scope: WhmcsScope) {
+  if (!grant.scopes.includes(scope)) throw new Error('WHMCS permission is unavailable.')
+  const validation = await validateWhmcsGrant(config, grant)
+  if (validation.state !== 'valid' || !validation.scopes.includes(scope)) throw new Error('WHMCS permission is unavailable.')
+}
+
+function sameCollection(next: string, path: string) {
+  return next.startsWith(path + '?') && next.length <= 1000 && !/[\s#]/u.test(next)
+}
+
+async function readRecords<K extends RecordKind>(config: WhmcsConfig, grant: WhmcsGrant, kind: K, id?: string): Promise<WhmcsRecords[K][]> {
+  await assertScope(config, grant, kind)
+  if (id !== undefined && !whmcsId(id)) throw new Error('Invalid WHMCS record ID.')
+  const collection = WHMCS_SUPPORT_PATH + '/' + kind
+  // The supplied route list has no domain detail endpoint.
+  const single = kind === 'account' || (id !== undefined && kind !== 'domains')
+  let path: string | null = single && id && kind !== 'account' ? collection + '/' + id : collection
+  const visited = new Set<string>()
+  const output: WhmcsRecords[K][] = []
+  for (let page = 0; path && page < 4; page++) {
+    if (visited.has(path)) throw new Error('WHMCS returned a pagination loop.')
+    visited.add(path)
+    const parsed: { items: OwnedRecord<WhmcsRecords[K]>[]; nextPath: string | null } =
+      config.contract.records(await grantRequest(config, grant, path, 'GET'), kind, single)
+    if (single && (parsed.items.length > 1 || parsed.nextPath)) throw new Error('Invalid WHMCS record response.')
+    for (const { clientId, record } of parsed.items) {
+      if (clientId !== grant.client_id) continue
+      if (id && record.id !== id) continue
+      output.push(record)
+    }
+    path = parsed.nextPath
+    if (path && !sameCollection(path, collection)) throw new Error('Invalid WHMCS pagination path.')
   }
   return output
 }
 
-function assertScope(grant: WhmcsGrant, scope: WhmcsScope) {
-  if (grant.revoked_at || !(Date.parse(grant.expires_at) > Date.now()) ||
-      !grant.scopes.includes(scope) || !whmcsId(grant.client_id)) throw new Error('WHMCS permission is unavailable.')
-  return grant.client_id
+export async function whmcsAccount(config: WhmcsConfig, grant: WhmcsGrant) {
+  const [account] = await readRecords(config, grant, 'account', grant.client_id)
+  if (!account || account.id !== grant.client_id) throw new Error('WHMCS account mismatch.')
+  const [local, host] = account.email.split('@')
+  return { ...account, email: local && host ? local[0] + '***@' + host : '' }
 }
 
-const service = (item: Row) => ({ id: field(item.id), name: field(item.name), domain: field(item.domain),
-  status: field(item.status), renewal: date(item.nextduedate) })
-const domain = (item: Row) => ({ id: field(item.id), name: field(item.domainname),
-  status: field(item.status), renewal: date(item.expirydate) })
-const invoice = (item: Row) => ({ id: field(item.id), status: field(item.status), due: date(item.duedate),
-  total: amount(item.total), currency: currency(item.currencycode ?? item.currency_code) })
-const ticket = (item: Row) => ({ id: field(item.id), number: field(item.tid), status: field(item.status), subject: field(item.subject) })
-
-async function clientDetails(config: Config, id: string) {
-  const result = await request(config, 'GetClientsDetails', { clientid: id, stats: 'false' })
-  const client = row(result.client)
-  if (field(client.id ?? client.client_id ?? result.client_id) !== id) throw new Error('WHMCS account mismatch.')
-  return client
+export const whmcsServices = (config: WhmcsConfig, grant: WhmcsGrant, id?: string) => readRecords(config, grant, 'services', id)
+export const whmcsDomains = (config: WhmcsConfig, grant: WhmcsGrant, id?: string) => readRecords(config, grant, 'domains', id)
+export const whmcsTickets = (config: WhmcsConfig, grant: WhmcsGrant, id?: string) => readRecords(config, grant, 'tickets', id)
+export async function whmcsInvoices(config: WhmcsConfig, grant: WhmcsGrant, id?: string) {
+  const records = await readRecords(config, grant, 'invoices', id)
+  return id ? records : records.filter(item => ['unpaid', 'overdue'].includes(item.status.toLowerCase()))
 }
 
-export async function whmcsAccount(config: Config, grant: WhmcsGrant) {
-  const id = assertScope(grant, 'account')
-  const client = await clientDetails(config, id)
-  const [local, host] = field(client.email).split('@')
-  return { id, name: field(client.fullname) || [field(client.firstname), field(client.lastname)].filter(Boolean).join(' '),
-    status: field(client.status), email: local && host ? local[0] + '***@' + host : '' }
-}
-
-export async function whmcsServices(config: Config, grant: WhmcsGrant, id?: string) {
-  const clientid = assertScope(grant, 'services')
-  if (id !== undefined && !whmcsId(id)) throw new Error('Invalid service ID.')
-  const rows = await ownedRows(config, 'GetClientsProducts', { clientid, ...(id ? { serviceid: id } : {}) }, 'products', 'product', 'clientid', clientid)
-  return rows.filter(item => !id || field(item.id) === id).map(service)
-}
-
-export async function whmcsDomains(config: Config, grant: WhmcsGrant, id?: string) {
-  const clientid = assertScope(grant, 'domains')
-  if (id !== undefined && !whmcsId(id)) throw new Error('Invalid domain ID.')
-  const rows = await ownedRows(config, 'GetClientsDomains', { clientid, ...(id ? { domainid: id } : {}) }, 'domains', 'domain', 'userid', clientid)
-  return rows.filter(item => !id || field(item.id) === id).map(domain)
-}
-
-export async function whmcsInvoices(config: Config, grant: WhmcsGrant, id?: string) {
-  const userid = assertScope(grant, 'invoices')
-  if (id !== undefined) {
-    if (!whmcsId(id)) throw new Error('Invalid invoice ID.')
-    const item = await request(config, 'GetInvoice', { invoiceid: id })
-    if (field(item.userid) !== userid || field(item.invoiceid) !== id) return []
-    const details = invoice({ ...item, id })
-    if (details.total && !details.currency) details.currency = currency((await clientDetails(config, userid)).currency_code)
-    return [details]
-  }
-  const rows = await ownedRows(config, 'GetInvoices', { userid, status: 'Unpaid' }, 'invoices', 'invoice', 'userid', userid)
-  return rows.filter(item => ['unpaid', 'overdue'].includes(field(item.status).toLowerCase())).map(invoice)
-}
-
-export async function whmcsTickets(config: Config, grant: WhmcsGrant, id?: string) {
-  const clientid = assertScope(grant, 'tickets')
-  if (id !== undefined) {
-    if (!whmcsId(id)) throw new Error('Invalid ticket ID.')
-    const item = await request(config, 'GetTicket', { ticketid: id })
-    return field(item.userid) === clientid && field(item.ticketid) === id ? [ticket({ ...item, id })] : []
-  }
-  return (await ownedRows(config, 'GetTickets', { clientid }, 'tickets', 'ticket', 'userid', clientid)).map(ticket)
+export async function revokeWhmcsGrant(config: WhmcsConfig, grant: WhmcsGrant) {
+  if (!validLocalGrant(config, grant)) return false
+  return config.contract.revocation(await grantRequest(config, grant, WHMCS_SUPPORT_PATH + '/sessions/revoke', 'POST'))
 }
 
 export const TICKET_DEPARTMENTS = ['technical', 'billing', 'sales', 'general'] as const
@@ -124,8 +136,11 @@ export function ticketDepartmentId(department: TicketDepartment) {
   return whmcsId(id) ? id : null
 }
 
-export const containsSupportSecret = (text: string) =>
-  /\b(pin|otp|password|passcode|epp|auth[ -]?code|api[ -]?key|verification[ -]?code|access[ -]?token|client[ -]?secret)\b|पासवर्ड|गोप्य कोड|[?&]challenge=|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bBearer\s+\S+|^\s*[\d\u0966-\u096f]{4,10}\s*$/iu.test(text)
+export function containsSupportSecret(text: string) {
+  if (/\b(pin|otp|password|passcode|epp|auth[ -]?code|api[ -]?key|verification[ -]?code|access[ -]?token|client[ -]?secret)\b|पासवर्ड|गोप्य कोड|[?&]challenge=|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bBearer\s+\S+|^\s*[\d\u0966-\u096f]{4,10}\s*$/iu.test(text)) return true
+  const portal = URL.parse(process.env.WHMCS_URL ?? 'https://my.bisup.com')
+  return !!portal && (text.match(/https:\/\/[^\s<>]+/giu) ?? []).some(link => URL.parse(link)?.origin === portal.origin)
+}
 
 export function cleanTicketDraft(value: unknown): TicketDraft | null {
   const input = row(value)
@@ -140,36 +155,34 @@ export function cleanTicketDraft(value: unknown): TicketDraft | null {
   return { action: input.action, department, subject, description, serviceId: input.serviceId as string | undefined }
 }
 
-export async function validateTicketTarget(config: Config, grant: WhmcsGrant, draft: TicketDraft) {
-  assertScope(grant, draft.action)
+
+export async function validateTicketTarget(config: WhmcsConfig, grant: WhmcsGrant, draft: TicketDraft) {
+  if (!ticketWritesEnabled(config)) return false
+  await assertScope(config, grant, draft.action)
   if (draft.action === 'ticket.reply') return (await whmcsTickets(config, grant, draft.ticketId)).length === 1
   if (!ticketDepartmentId(draft.department)) return false
   return !draft.serviceId || (await whmcsServices(config, grant, draft.serviceId)).length === 1
 }
 
-export async function submitWhmcsTicket(config: Config, grant: WhmcsGrant, draft: TicketDraft, checkCurrentGrant: () => Promise<void>) {
-  const clientid = assertScope(grant, draft.action)
-  if (draft.action === 'ticket.reply') {
-    const [existing] = await whmcsTickets(config, grant, draft.ticketId)
-    if (!existing?.number) throw new Error('Ticket is unavailable.')
-    await checkCurrentGrant()
-    assertScope(grant, draft.action)
-    await request(config, 'AddTicketReply', { ticketid: existing.id, clientid, message: draft.description })
-    return existing
-  }
-  const deptid = ticketDepartmentId(draft.department)
-  if (!deptid || (draft.serviceId && !(await whmcsServices(config, grant, draft.serviceId)).length)) throw new Error('Ticket target is unavailable.')
-  await checkCurrentGrant()
-  assertScope(grant, draft.action)
-  const result = await request(config, 'OpenTicket', { clientid, deptid, subject: draft.subject, message: draft.description,
-    ...(draft.serviceId ? { serviceid: draft.serviceId } : {}) })
-  const id = field(result.id)
-  const number = field(result.tid)
-  if (!whmcsId(id) || !/^[A-Za-z0-9-]{1,40}$/.test(number)) throw new Error('WHMCS did not return a ticket number.')
-  return { id, number }
+export async function submitWhmcsTicket(config: WhmcsConfig, grant: WhmcsGrant, draft: TicketDraft, idempotencyKey: string) {
+  const codec = config.contract.ticket
+  if (!codec || !await validateTicketTarget(config, grant, draft)) throw new Error('WHMCS ticket writes are unavailable.')
+  const path = draft.action === 'ticket.create' ? '/tickets' : '/tickets/' + draft.ticketId + '/replies'
+  const body = codec.body(draft.action === 'ticket.create'
+    ? { ...draft, departmentId: ticketDepartmentId(draft.department)! } : draft, idempotencyKey)
+  const result = codec.result(await grantRequest(config, grant, WHMCS_SUPPORT_PATH + path, 'POST', body))
+  if (!whmcsId(result.id) || !/^[A-Za-z0-9-]{1,40}$/.test(result.number) ||
+      (draft.action === 'ticket.reply' && result.id !== draft.ticketId)) throw new Error('Invalid WHMCS ticket result.')
+  return result
 }
 
-export async function getWhmcsCustomer(config: Config, grant: WhmcsGrant) {
+export function validateAddonIdentity(identity: AddonIdentity) {
+  return whmcsId(identity.clientId) && whmcsId(identity.userId) &&
+    Array.isArray(identity.scopes) && identity.scopes.every(scope => typeof scope === 'string') &&
+    Date.parse(identity.expiresAt) > Date.now()
+}
+
+export async function getWhmcsCustomer(config: WhmcsConfig, grant: WhmcsGrant) {
   const [account, services, domains, invoices, tickets] = await Promise.all([
     grant.scopes.includes('account') ? whmcsAccount(config, grant) : null,
     grant.scopes.includes('services') ? whmcsServices(config, grant) : [],
