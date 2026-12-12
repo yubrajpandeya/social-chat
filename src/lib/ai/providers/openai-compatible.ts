@@ -1,4 +1,4 @@
-import { AiError, type ProviderResult } from '../types'
+import { AiError, type AiUsage, type ProviderResult } from '../types'
 import {
   MAX_OUTPUT_TOKENS,
   SIPALU_ONE_CHAT_ENDPOINT,
@@ -19,6 +19,12 @@ import { getT } from '@/lib/i18n/translate'
 const t = getT('LibErrors')
 
 const PRIVATE_HOST_ALLOWLIST_ENV = 'AI_PROVIDER_ALLOWED_PRIVATE_HOSTS'
+const PROVIDER_NAME = 'OpenAI-compatible provider'
+const EMPTY_REPLY_MESSAGES = {
+  empty_response: 'ai.emptyResponse',
+  output_token_limit: 'ai.sipaluOutputTokenLimit',
+  reasoning_only_response: 'ai.sipaluReasoningOnlyResponse',
+} as const
 
 function normalizeHost(host: string): string {
   return host.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
@@ -94,11 +100,37 @@ export function normalizeOpenAiCompatibleBaseUrl(baseUrl: string): string {
 }
 
 interface OpenAiCompatibleResponse {
-  choices?: { message?: { content?: string } }[]
+  choices?: {
+    finish_reason?: unknown
+    message?: { content?: unknown; reasoning?: unknown; reasoning_content?: unknown }
+  }[]
   usage?: {
     prompt_tokens?: number
     completion_tokens?: number
     total_tokens?: number
+    completion_tokens_details?: { reasoning_tokens?: number }
+  }
+}
+
+function normalizedFinishReason(reason: unknown) {
+  switch (reason) {
+    case 'stop':
+    case 'length':
+    case 'content_filter':
+    case 'tool_calls':
+    case 'function_call':
+      return reason
+    default:
+      return reason == null ? null : 'other'
+  }
+}
+
+function combineUsage(first: AiUsage | null, second: AiUsage | null): AiUsage | null {
+  if (!first || !second) return first ?? second
+  return {
+    promptTokens: first.promptTokens + second.promptTokens,
+    completionTokens: first.completionTokens + second.completionTokens,
+    totalTokens: first.totalTokens + second.totalTokens,
   }
 }
 
@@ -108,56 +140,118 @@ export async function generateOpenAiCompatible(
   const { apiKey, model, systemPrompt, messages, timeoutMs, baseUrl } = args
   const endpoint = normalizeOpenAiCompatibleBaseUrl(baseUrl ?? '')
   const isSipaluOne = endpoint === SIPALU_ONE_CHAT_ENDPOINT || model === SIPALU_ONE_MODEL
+  const maxTokens = isSipaluOne ? SIPALU_ONE_MAX_OUTPUT_TOKENS : MAX_OUTPUT_TOKENS
+  const urlOptions = { allowPrivateHosts: allowedPrivateHosts() }
 
   let deliverable = false
   try {
-    deliverable = await isDeliverableUrl(endpoint, {
-      allowPrivateHosts: allowedPrivateHosts(),
-    })
+    deliverable = await isDeliverableUrl(endpoint, urlOptions)
   } catch {
     deliverable = false
   }
 
   if (!deliverable) throw blockedUrlError()
 
-  let res: Response
-  try {
-    res = await pinnedFetch(endpoint, {
-      method: 'POST',
-      redirect: 'manual',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model,
-        messages: [{ role: 'system', content: systemPrompt }, ...mergeConsecutive(messages)],
-        stream: false,
-        max_tokens: isSipaluOne ? SIPALU_ONE_MAX_OUTPUT_TOKENS : MAX_OUTPUT_TOKENS,
-      }),
-      signal: AbortSignal.timeout(timeoutMs),
-    }, { allowPrivateHosts: allowedPrivateHosts() })
-  } catch (err) {
-    if (isBlockedDestinationError(err)) throw blockedUrlError()
-    throw toNetworkError(err)
-  }
+  const signal = AbortSignal.timeout(timeoutMs)
+  const history = mergeConsecutive(messages)
+  let firstAttemptUsage: AiUsage | null = null
 
-  if (!res.ok) throw await providerHttpError('OpenAI-compatible provider', res)
+  for (let attempt = 1; ; attempt++) {
+    const prompt = attempt === 1
+      ? systemPrompt
+      : `${systemPrompt}\n\nAnswer directly and briefly. Output only the final reply.`
 
-  const data = (await res.json().catch(() => null)) as OpenAiCompatibleResponse | null
-  const text = data?.choices?.[0]?.message?.content
-  if (!text || typeof text !== 'string' || !text.trim()) {
-    throw new AiError(t('ai.emptyResponse', { provider: 'OpenAI-compatible provider' }), {
-      code: 'empty_response',
-    })
-  }
+    let res: Response
+    try {
+      signal.throwIfAborted()
+      res = await pinnedFetch(endpoint, {
+        method: 'POST',
+        redirect: 'manual',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: 'system', content: prompt }, ...history],
+          stream: false,
+          max_tokens: maxTokens,
+          ...(isSipaluOne ? { chat_template_kwargs: { enable_thinking: false } } : {}),
+        }),
+        signal,
+      }, urlOptions)
+    } catch (err) {
+      if (isBlockedDestinationError(err)) throw blockedUrlError()
+      throw toNetworkError(signal.aborted ? signal.reason : err)
+    }
 
-  return {
-    text,
-    usage: normalizeUsage({
+    if (!res.ok) {
+      throw await providerHttpError(PROVIDER_NAME, res, { includeDetail: !isSipaluOne })
+    }
+
+    const data = (await res.json().catch(() => null)) as OpenAiCompatibleResponse | null
+    if (signal.aborted) throw toNetworkError(signal.reason)
+
+    const choice = data?.choices?.[0]
+    const content = typeof choice?.message?.content === 'string' ? choice.message.content : ''
+    const usage = normalizeUsage({
       prompt: data?.usage?.prompt_tokens,
       completion: data?.usage?.completion_tokens,
       total: data?.usage?.total_tokens,
-    }),
+    })
+    const finishReason = isSipaluOne ? normalizedFinishReason(choice?.finish_reason) : null
+    const exhaustedBudget = isSipaluOne && (finishReason === 'length' || (
+      choice != null && finishReason === null && (usage?.completionTokens ?? 0) >= maxTokens
+    ))
+
+    // Some Qwen deployments return raw think tags when a reasoning parser is absent.
+    // Qwen3.5 can prefill the opening tag so an unpaired closing tag is meaningful.
+    const lastThinkTag = isSipaluOne
+      ? [...content.matchAll(/<\/?think\s*>/gi)].at(-1)
+      : undefined
+    let text = content
+    if (lastThinkTag) {
+      text = lastThinkTag[0].startsWith('</')
+        ? content.slice(lastThinkTag.index + lastThinkTag[0].length)
+        : ''
+    }
+    // An exhausted generation can end before Qwen closes a prefilled think block.
+    if (text.trim() && !exhaustedBudget) {
+      return { text, usage: combineUsage(firstAttemptUsage, usage) }
+    }
+
+    if (!isSipaluOne) {
+      throw new AiError(t('ai.emptyResponse', { provider: PROVIDER_NAME }), { code: 'empty_response' })
+    }
+
+    const reasoningTokens = data?.usage?.completion_tokens_details?.reasoning_tokens
+    const hasReasoningTokens = typeof reasoningTokens === 'number'
+      && Number.isSafeInteger(reasoningTokens) && reasoningTokens > 0
+    const hasReasoningField = [choice?.message?.reasoning, choice?.message?.reasoning_content].some(
+      (value) => typeof value === 'string' && value.trim().length > 0,
+    )
+    const hasReasoning = Boolean(lastThinkTag) || hasReasoningField || (choice != null && hasReasoningTokens)
+    const code = exhaustedBudget ? 'output_token_limit'
+      : hasReasoning ? 'reasoning_only_response'
+        : 'empty_response'
+    const willRetry = attempt === 1 && (exhaustedBudget || (
+      hasReasoning && (finishReason === 'stop' || finishReason === null)
+    ))
+
+    console.warn('[ai/sipalu-one] No final reply', {
+      attempt,
+      code,
+      finishReason,
+      hasReasoning,
+      promptTokens: usage?.promptTokens ?? null,
+      completionTokens: usage?.completionTokens ?? null,
+      maxTokens,
+      willRetry,
+    })
+
+    if (!willRetry) {
+      throw new AiError(t(EMPTY_REPLY_MESSAGES[code], { provider: PROVIDER_NAME }), { code })
+    }
+    firstAttemptUsage = usage
   }
 }

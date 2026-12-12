@@ -2628,6 +2628,8 @@
       "timeout": "The AI provider took too long to respond.",
       "unreachable": "Could not reach the AI provider: {message}",
       "emptyResponse": "{provider} returned an empty response.",
+      "sipaluOutputTokenLimit": "Sipalu One reached its output token limit before producing a final reply.",
+      "sipaluReasoningOnlyResponse": "Sipalu One returned a response without a final reply.",
       "compatBaseUrlRequired": "OpenAI-compatible API base URL is required.",
       "compatBaseUrlInvalid": "OpenAI-compatible API base URL must be a valid URL.",
       "compatBaseUrlProtocol": "OpenAI-compatible API base URL must use http:// or https://.",

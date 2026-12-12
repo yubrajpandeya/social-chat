@@ -61,16 +61,21 @@ export function toNetworkError(err: unknown): AiError {
 export async function providerHttpError(
   provider: string,
   res: Response,
+  { includeDetail = true } = {},
 ): Promise<AiError> {
   let detail = ''
-  try {
-    const body = (await res.json()) as { error?: { message?: string } | string }
-    detail =
-      typeof body?.error === 'string'
-        ? body.error
-        : (body?.error?.message ?? '')
-  } catch {
-    // Non-JSON error body — fall back to the status line.
+  if (includeDetail) {
+    try {
+      const body = (await res.json()) as { error?: { message?: string } | string }
+      detail =
+        typeof body?.error === 'string'
+          ? body.error
+          : (body?.error?.message ?? '')
+    } catch {
+      // Non-JSON error body — fall back to the status line.
+    }
+  } else {
+    await res.body?.cancel().catch(() => undefined)
   }
 
   const { status } = res
