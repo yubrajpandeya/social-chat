@@ -442,6 +442,10 @@ The public v1 API uses its existing API-key scopes. The channel dashboard routes
 | `GET /api/channels/meta/webhook` and `POST /api/channels/meta/webhook` | Meta callback with token verification and signed inbound text. |
 | `POST /api/whatsapp/history` | Admin. Imports a one-to-one WhatsApp text export into an existing WhatsApp conversation. Accepts `conversationId`, `source`, `order`, `offset` and `businessSender`. Returns imported, duplicate and skipped counts. |
 | `POST /api/reports` | Workspace member. Loads activity by channel for inclusive UTC dates `from` and `through`. Supports optional `channelId` and `agentId`. |
-| `GET /api/integrations/whmcs/contacts/:id` | Agent in the configured workspace. Looks up the saved contact email and returns selected WHMCS fields. |
+| `GET /api/integrations/whmcs/conversations/:id` | Agent in the configured workspace. Returns verification status. Append `?details` for the scoped customer snapshot during an active grant. |
+| `POST /api/integrations/whmcs/conversations/:id` | Agent. Supports `verify`, `disconnect`, `ticket-preview`, and `ticket-submit`. Ticket submission requires a recorded confirmation from the customer in this conversation. |
+| `POST /api/integrations/whmcs/verify` | Signed server-to-server verification callback. See the [Bisup Support integration contract](bisup-omnichannel.md#whmcs-module-callback-v1-pending-module-owner-confirmation). |
+| `GET /api/ai/bisup/cron` | Server scheduler. Authenticated by `x-cron-secret`. Claims eligible queued jobs and reports worker heartbeat. |
+| `GET /api/ai/bisup/report` | Admin in the configured workspace. Returns aggregate support diagnostics. |
 | `POST /api/channels/telegram/webhook/:id` | Telegram callback authenticated by its per-channel secret header. |
 | `OPTIONS` and `POST /api/channels/website/:id` | Website chat endpoint scoped to the configured origin and a visitor session. Accepts `history` and `send` actions. |

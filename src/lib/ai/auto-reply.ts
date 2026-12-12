@@ -86,6 +86,16 @@ export async function dispatchInboundToAiReply(
       .limit(1)
     if (autoResponders && autoResponders.length > 0) return
 
+    if (config.provider === 'bisup_support') {
+      if (inboundMessageId && !channel) {
+        const { error } = await db.rpc('enqueue_bisup_support', {
+          p_account: accountId, p_conversation: conversationId, p_inbound: inboundMessageId,
+        })
+        if (error) console.error('[bisup support] Could not enqueue WhatsApp reply', { code: error.code })
+      }
+      return
+    }
+
     const { data: conv, error: convErr } = await db
       .from('conversations')
       .select('assigned_agent_id, ai_autoreply_disabled, ai_reply_count, channel_id')

@@ -13,7 +13,7 @@ import { normalizeOpenAiCompatibleBaseUrl } from '@/lib/ai/providers/openai-comp
 import { canReuseStoredAiKey } from '@/lib/ai/stored-key'
 import { getT } from '@/lib/i18n/translate'
 import { cleanSupportProfile } from '@/lib/ai/support-profile'
-import { getWhmcsConfig } from '@/lib/integrations/whmcs'
+import { bisupConnection, bisupHealth } from '@/lib/ai/providers/bisup-support'
 
 const t = getT('Api')
 
@@ -58,7 +58,6 @@ export async function GET() {
       configured: true,
       has_key: !!api_key,
       has_embeddings_key: !!embeddings_api_key,
-      whmcs_drafts_available: Boolean(cleanSupportProfile(safe.support_profile).allowWhmcsDrafts && getWhmcsConfig(accountId)),
       ...safe,
     })
   } catch (err) {
@@ -86,17 +85,18 @@ export async function POST(request: Request) {
     if (!body || typeof body !== 'object') return bad(t('common.invalidRequestBody'))
 
     const provider = body.provider as AiProvider
-    if (provider !== 'openai' && provider !== 'anthropic' && provider !== 'openai_compatible') {
+    if (provider !== 'openai' && provider !== 'anthropic' && provider !== 'openai_compatible' && provider !== 'bisup_support') {
       return bad(t('ai.providerInvalid'))
     }
-    const model = typeof body.model === 'string' ? body.model.trim() : ''
+    const bisup = provider === 'bisup_support'
+    const model = bisup ? 'bisup-support' : typeof body.model === 'string' ? body.model.trim() : ''
     if (!model) return bad(t('ai.modelRequired'))
 
     const baseUrlProvided = 'base_url' in body
     const requestedBaseUrl = typeof body.base_url === 'string' ? body.base_url.trim() : ''
 
     const systemPrompt =
-      typeof body.system_prompt === 'string' && body.system_prompt.trim()
+      !bisup && typeof body.system_prompt === 'string' && body.system_prompt.trim()
         ? body.system_prompt.trim()
         : null
     const isActive = body.is_active === true
@@ -134,13 +134,13 @@ export async function POST(request: Request) {
       handoffAgentId = rawHandoff
     }
 
-    const rawKey = typeof body.api_key === 'string' ? body.api_key.trim() : ''
+    const rawKey = !bisup && typeof body.api_key === 'string' ? body.api_key.trim() : ''
 
     // Embeddings key (optional, for semantic KB search): a non-empty
     // string sets/replaces it; an explicit null clears it; absent leaves
     // it unchanged. The form only sends it when the admin edits it.
     const rawEmbeddingsKey =
-      typeof body.embeddings_api_key === 'string'
+      !bisup && typeof body.embeddings_api_key === 'string'
         ? body.embeddings_api_key.trim()
         : ''
     const clearEmbeddingsKey = body.embeddings_api_key === null
@@ -168,7 +168,14 @@ export async function POST(request: Request) {
       }
       baseUrl = candidate
     }
-    if (rawKey) {
+    if (bisup) {
+      try {
+        baseUrl = bisupConnection(accountId, isActive && autoReplyEnabled).origin
+      } catch (error) {
+        return bad(error instanceof AiError ? error.message : t('ai.validateWithProviderFailed'))
+      }
+      apiKeyPlain = ''
+    } else if (rawKey) {
       apiKeyPlain = rawKey
     } else if (existing?.api_key && canReuseStoredAiKey(existing, provider, baseUrl)) {
       try {
@@ -193,7 +200,8 @@ export async function POST(request: Request) {
 
     if (credentialsChanged) {
       try {
-        await validateAiCredentials({
+        if (bisup) await bisupHealth(accountId)
+        else await validateAiCredentials({
           provider,
           model,
           apiKey: apiKeyPlain,
@@ -248,6 +256,7 @@ export async function POST(request: Request) {
     // so a partial save (e.g. flipping a toggle) doesn't wipe it.
     if (handoffProvided) shared.handoff_agent_id = handoffAgentId
     if (supportProfile) shared.support_profile = supportProfile
+    if (bisup) shared.api_key = ''
     if (rawEmbeddingsKey) {
       shared.embeddings_api_key = encrypt(rawEmbeddingsKey)
     } else if (clearEmbeddingsKey) {

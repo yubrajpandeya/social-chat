@@ -28,9 +28,9 @@ export type SupportField = keyof typeof SUPPORT_FIELDS
 
 export type SupportProfile = Partial<Record<SupportField, string>> & {
   defaultLanguage?: SupportLanguage
+  bisupResolution?: 'close' | 'leave_open'
   routes?: Partial<Record<SupportDepartment, SupportRoute>>
   autoReplyChannels?: SupportChannel[]
-  allowWhmcsDrafts?: boolean
 }
 
 const UUID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i
@@ -58,7 +58,7 @@ export function cleanSupportProfile(value: unknown): SupportProfile {
   }
   const language = SUPPORT_LANGUAGES.find((lang) => lang === input.defaultLanguage)
   if (language) profile.defaultLanguage = language
-  if (input.allowWhmcsDrafts === true) profile.allowWhmcsDrafts = true
+  if (input.bisupResolution === 'close' || input.bisupResolution === 'leave_open') profile.bisupResolution = input.bisupResolution
   if (Array.isArray(input.autoReplyChannels)) {
     const channels: unknown[] = input.autoReplyChannels
     profile.autoReplyChannels = SUPPORT_CHANNELS.filter(channel => channels.includes(channel))

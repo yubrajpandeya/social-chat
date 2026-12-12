@@ -1,0 +1,114 @@
+import { ForbiddenError, UnauthorizedError, requireRole, toErrorResponse } from '@/lib/auth/account'
+import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit'
+import { supabaseAdmin } from '@/lib/ai/admin-client'
+import { cleanTicketDraft, getWhmcsConfig, getWhmcsCustomer } from '@/lib/integrations/whmcs'
+import { issueVerification, uuid, verificationConfig, verificationState } from '@/lib/integrations/whmcs-verification'
+import { confirmTicket, stageTicket } from '@/lib/integrations/whmcs-tickets'
+import { deliverSupportText } from '@/lib/ai/support-delivery'
+import { ticketPreview } from '@/lib/ai/bisup-account-reply'
+import { bisupLanguage, supportCopy } from '@/lib/ai/bisup-language'
+import { hasMinRole } from '@/lib/auth/roles'
+
+type Params = { params: Promise<{ id: string }> }
+const respond = (data: object, status = 200) => Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } })
+
+async function handle(request: Request, { params }: Params, write: boolean) {
+  try {
+    const { supabase, accountId, userId, role } = await requireRole('agent')
+    const { id } = await params
+    if (!uuid(id)) return respond({ error: 'Conversation not found.' }, 404)
+    const config = getWhmcsConfig(accountId)
+    if (!config || !verificationConfig(accountId)) return respond({ configured: false })
+    const limit = checkRateLimit(`whmcs:${userId}`, { limit: 30, windowMs: 60_000 })
+    if (!limit.success) return rateLimitResponse(limit)
+    const { data: conv, error } = await supabase.from('conversations').select('id,channel_id,last_inbound_at')
+      .eq('account_id', accountId).eq('id', id).maybeSingle()
+    if (error) throw error
+    if (!conv?.channel_id) return respond({ error: 'Conversation not found.' }, 404)
+    const db = supabaseAdmin()
+    if (!write) {
+      const { state, grant } = await verificationState(db, accountId, id)
+      if (!grant) return respond({ configured: true, state })
+      const details = new URL(request.url).searchParams.has('details')
+      const customer = details ? await getWhmcsCustomer(config, grant) : undefined
+      const current = await verificationState(db, accountId, id)
+      if (current.grant?.id !== grant.id) return respond({ configured: true, state: current.state })
+      const { data: action, error: actionError } = await db.from('whmcs_action_requests').select('id,state,expires_at')
+        .eq('conversation_id', id).eq('session_id', grant.id).in('state', ['collecting','draft','submitting','review'])
+        .order('created_at', { ascending: false }).limit(1).maybeSingle()
+      if (actionError) throw actionError
+      const admin = URL.parse(process.env.WHMCS_ADMIN_BASE_URL ?? '')
+      let adminUrl
+      if (hasMinRole(role, 'admin') && grant.scopes.includes('account') && admin?.origin === config.portal.origin &&
+          !admin.username && !admin.password && !admin.hash && !admin.search) {
+        admin.pathname = admin.pathname.replace(/\/+$/, '') + '/'
+        const target = new URL('clientssummary.php', admin)
+        target.searchParams.set('userid', grant.client_id)
+        adminUrl = target.href
+      }
+      return respond({ configured: true, state, verifiedAt: grant.verified_at, expiresAt: grant.expires_at,
+        customer, adminUrl, action, clientId: grant.client_id, canCreateTicket: grant.scopes.includes('ticket.create') })
+    }
+
+    const body = await request.json().catch(() => null)
+    if (!body || typeof body !== 'object') return respond({ error: 'Invalid request.' }, 400)
+    if (body.action === 'disconnect') {
+      const revoked = await db.rpc('revoke_whmcs_session', { p_account: accountId, p_conversation: id })
+      if (revoked.error) throw revoked.error
+      return respond({ configured: true, state: 'revoked' })
+    }
+    const recent = await db.from('messages').select('id,created_at,content_text')
+      .eq('conversation_id', id).eq('sender_type', 'customer').eq('is_historical', false)
+      .order('created_at', { ascending: false }).limit(1).maybeSingle()
+    if (recent.error) throw recent.error
+    if (!recent.data) return respond({ error: 'Wait for a customer message before sending a WHMCS request.' }, 409)
+    const send = (reply: string) => deliverSupportText(db, { accountId, channelId: conv.channel_id, conversationId: id,
+      receivedAt: recent.data!.created_at, reply, aiGenerated: false })
+    const language = bisupLanguage(recent.data.content_text ?? '')
+    if (body.action === 'verify') {
+      const url = await issueVerification(db, accountId, id)
+      if (!url) return respond({ error: 'Verification is unavailable.' }, 409)
+      await send(supportCopy(language).verify + '\n' + url)
+      return respond({ configured: true, state: 'pending', sent: true })
+    }
+    if (body.action === 'ticket-preview') {
+      const draft = cleanTicketDraft(body.draft)
+      if (!draft) return respond({ error: 'Provide valid ticket details without credentials.' }, 400)
+      const requestId = await stageTicket(db, accountId, id, draft)
+      if (!requestId) return respond({ error: 'The verified account or ticket target is unavailable.' }, 409)
+      await send(ticketPreview(draft, requestId, language))
+      return respond({ sent: true })
+    }
+    if (body.action === 'ticket-submit' && uuid(body.requestId)) {
+      const confirmation = await db.from('messages').select('id').eq('conversation_id', id).eq('sender_type', 'customer')
+        .eq('is_historical', false).is('meta_deleted_at', null).ilike('content_text', 'CONFIRM ' + body.requestId)
+        .order('created_at', { ascending: false }).limit(1).maybeSingle()
+      if (confirmation.error) throw confirmation.error
+      if (!confirmation.data) return respond({ error: 'The customer’s confirmation has not been received.' }, 409)
+      const ticket = await confirmTicket(db, accountId, id, body.requestId, confirmation.data.id, false)
+      if (!ticket) return respond({ error: 'This confirmation has expired or already been processed.' }, 409)
+      const { grant } = await verificationState(db, accountId, id)
+      if (!grant || !grant.scopes.includes(ticket.action) || grant.id !== ticket.grantId) return respond({ submitted: true })
+      const notice = ticket.action === 'ticket.create' ? supportCopy(language).ticketCreated : supportCopy(language).ticketReplied
+      try {
+        await send(notice + ' #' + ticket.number + '\n' + ticket.url)
+      } catch {
+        return respond({ submitted: true, number: ticket.number, deliveryNeedsReview: true })
+      }
+      return respond({ submitted: true, number: ticket.number })
+    }
+    return respond({ error: 'Unsupported WHMCS action.' }, 400)
+  } catch (error) {
+    if (error instanceof UnauthorizedError || error instanceof ForbiddenError) return toErrorResponse(error)
+    console.error('[whmcs conversation] operation could not be completed')
+    return respond({ error: 'WHMCS could not complete the request. Check the conversation before retrying.' }, 502)
+  }
+}
+
+export function GET(request: Request, params: Params) {
+  return handle(request, params, false)
+}
+
+export function POST(request: Request, params: Params) {
+  return handle(request, params, true)
+}

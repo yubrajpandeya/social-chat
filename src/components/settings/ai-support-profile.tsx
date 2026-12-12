@@ -12,11 +12,12 @@ import type { AccountMember } from '@/types';
 const emptyRoute: SupportRoute = { name: '', memberIds: [], replies: {} };
 const selectClass = 'rounded-md border border-input bg-background px-3 py-2 text-sm';
 
-export function AiSupportProfile({ profile, setProfile, members, disabled }: {
+export function AiSupportProfile({ profile, setProfile, members, disabled, centralized = false }: {
   profile: SupportProfile;
   setProfile: (profile: SupportProfile) => void;
   members: AccountMember[];
   disabled: boolean;
+  centralized?: boolean;
 }) {
   const t = useTranslations('Settings.supportProfile');
   const eligibleMembers = members.filter(member => member.role !== 'viewer');
@@ -24,7 +25,7 @@ export function AiSupportProfile({ profile, setProfile, members, disabled }: {
     <Card>
       <CardHeader><CardTitle className="text-base">{t('title')}</CardTitle></CardHeader>
       <CardContent className="space-y-5">
-        <div className="grid gap-4 sm:grid-cols-2">
+        {!centralized && <div className="grid gap-4 sm:grid-cols-2">
           {Object.entries(SUPPORT_FIELDS).map(([rawKey, maxLength]) => {
             const key = rawKey as keyof typeof SUPPORT_FIELDS;
             const Field = maxLength >= 1000 ? Textarea : Input;
@@ -43,7 +44,7 @@ export function AiSupportProfile({ profile, setProfile, members, disabled }: {
               {SUPPORT_LANGUAGES.map(lang => <option key={lang} value={lang}>{t(lang)}</option>)}
             </select>
           </div>
-        </div>
+        </div>}
         <fieldset className="space-y-2" disabled={disabled}>
           <legend className="text-sm font-medium">{t('additionalChannels')}</legend>
           <p className="text-sm text-muted-foreground">{t('additionalChannelsHelp')}</p>
@@ -59,14 +60,9 @@ export function AiSupportProfile({ profile, setProfile, members, disabled }: {
             ))}
           </div>
         </fieldset>
-        <label className="flex items-start gap-2 text-sm">
-          <input type="checkbox" className="mt-1" checked={profile.allowWhmcsDrafts ?? false} disabled={disabled}
-            onChange={event => setProfile({ ...profile, allowWhmcsDrafts: event.target.checked })} />
-          {t('whmcsDrafts')}
-        </label>
         <div className="space-y-2">
           <h3 className="text-sm font-medium">{t('routes')}</h3>
-          <p className="text-sm text-muted-foreground">{t('routingHelp')}</p>
+          <p className="text-sm text-muted-foreground">{centralized ? 'Bisup Support handoffs go to the general support roster.' : t('routingHelp')}</p>
           {SUPPORT_DEPARTMENTS.map(department => {
             const route = profile.routes?.[department] ?? emptyRoute;
             const change = (next: SupportRoute) => setProfile({ ...profile, routes: { ...profile.routes, [department]: next } });
@@ -100,7 +96,7 @@ export function AiSupportProfile({ profile, setProfile, members, disabled }: {
                       ))}
                     </div>
                   </fieldset>
-                  {SUPPORT_LANGUAGES.map(lang => (
+                  {!centralized && SUPPORT_LANGUAGES.map(lang => (
                     <div key={lang} className="space-y-2">
                       <Label htmlFor={`route-reply-${department}-${lang}`}>{t('reply', { language: t(lang) })}</Label>
                       <Textarea id={`route-reply-${department}-${lang}`} rows={2} value={route.replies[lang] ?? ''} maxLength={500}

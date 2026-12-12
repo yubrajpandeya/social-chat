@@ -4,7 +4,6 @@ import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit
 import { loadAiConfig } from '@/lib/ai/config'
 import { buildConversationContext } from '@/lib/ai/context'
 import { generateSupportReply } from '@/lib/ai/support-generation'
-import { loadVerifiedWhmcsContext } from '@/lib/ai/whmcs-context'
 import { logAiUsage } from '@/lib/ai/usage'
 import { supabaseAdmin } from '@/lib/ai/admin-client'
 import { AiError } from '@/lib/ai/types'
@@ -77,6 +76,9 @@ export async function POST(request: Request) {
         { status: 400 },
       )
     }
+    if (config.provider === 'bisup_support') {
+      return NextResponse.json({ error: 'Bisup Support drafts are available through the support playground.' }, { status: 409 })
+    }
 
     const messages = await buildConversationContext(supabase, conversationId)
     // Nothing to draft from — a brand-new thread with no customer text
@@ -91,12 +93,8 @@ export async function POST(request: Request) {
       )
     }
 
-    let authorizedAccountContext: string | undefined
-    if (body.verified_customer_account === true && config.supportProfile?.allowWhmcsDrafts) {
-      authorizedAccountContext = await loadVerifiedWhmcsContext(supabase, accountId, conversation.contact_id).catch(() => undefined)
-    }
     const { text, usage } = await generateSupportReply({ db: supabase, accountId, config, messages,
-      mode: 'draft', authorizedAccountContext })
+      mode: 'draft' })
 
     // Record spend on the account's BYO key. Best-effort + via the
     // service role (the log has no `authenticated` INSERT policy). This
@@ -118,7 +116,7 @@ export async function POST(request: Request) {
       console.error('[ai/draft] usage log skipped:', logErr)
     }
 
-    return NextResponse.json({ draft: text, account_context_used: Boolean(authorizedAccountContext) })
+    return NextResponse.json({ draft: text, account_context_used: false })
   } catch (err) {
     if (err instanceof AiError) {
       return NextResponse.json(

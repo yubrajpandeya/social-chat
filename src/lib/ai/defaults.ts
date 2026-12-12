@@ -15,6 +15,7 @@ export const AI_PROVIDER_DEFAULT_MODEL: Record<AiProvider, string> = {
   openai: 'gpt-5.4-mini',
   anthropic: 'claude-haiku-4-5-20251001',
   openai_compatible: 'model-id',
+  bisup_support: 'bisup-support',
 }
 
 export const SIPALU_ONE_BASE_URL = 'https://llm.sipalu.ai/v1'

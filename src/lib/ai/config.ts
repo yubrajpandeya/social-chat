@@ -4,7 +4,7 @@ import type { AiConfig } from './types'
 import { cleanSupportProfile } from './support-profile'
 
 interface AiConfigRow {
-  provider: 'openai' | 'anthropic' | 'openai_compatible'
+  provider: AiConfig['provider']
   model: string
   base_url: string | null
   api_key: string
@@ -54,13 +54,13 @@ export async function loadAiConfig(
   // Defensive: the column is NOT NULL, but a partial write / manual DB
   // edit could leave it empty. Treat a missing key as "not configured"
   // rather than letting decrypt() throw on null.
-  if (!row.api_key) return null
+  if (row.provider !== 'bisup_support' && !row.api_key) return null
 
   // The embeddings key is optional and independent of the chat key —
   // a corrupt/undecryptable one should downgrade to lexical KB, not
   // take down draft/auto-reply, so decrypt failures are swallowed here.
   let embeddingsApiKey: string | null = null
-  if (row.embeddings_api_key) {
+  if (row.provider !== 'bisup_support' && row.embeddings_api_key) {
     try {
       embeddingsApiKey = decrypt(row.embeddings_api_key)
     } catch {
@@ -77,7 +77,7 @@ export async function loadAiConfig(
     provider: row.provider,
     model: row.model,
     baseUrl: row.base_url,
-    apiKey: decrypt(row.api_key),
+    apiKey: row.provider === 'bisup_support' ? '' : decrypt(row.api_key),
     systemPrompt: row.system_prompt,
     workspaceName: row.workspace?.name,
     supportProfile: cleanSupportProfile(row.support_profile),

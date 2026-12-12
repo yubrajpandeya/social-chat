@@ -908,6 +908,13 @@ async function processMessage(
       })
   const contentConsumed = flowConsumed || automationConsumed
 
+  if (message.type === 'text' && contentConsumed) {
+    const settled = await supabaseAdmin().rpc('finish_bisup_whatsapp_flow', {
+      p_account: accountId, p_conversation: conversation.id, p_message: insertedRows[0].id,
+    })
+    if (settled?.error) console.warn('[webhook] Bisup flow completion could not be saved', { code: settled.error.code })
+  }
+
   const automationTriggers: (
     | 'new_contact_created'
     | 'first_inbound_message'

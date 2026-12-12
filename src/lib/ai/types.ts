@@ -8,7 +8,7 @@
 
 import type { SupportDepartment, SupportLanguage, SupportProfile } from './support-profile'
 
-export type AiProvider = 'openai' | 'anthropic' | 'openai_compatible'
+export type AiProvider = 'openai' | 'anthropic' | 'openai_compatible' | 'bisup_support'
 
 /**
  * Account AI setup, decrypted and ready to use. Produced by

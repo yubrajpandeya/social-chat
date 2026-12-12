@@ -75,6 +75,9 @@ export async function POST(request: Request) {
       )
     }
 
+    if (config.provider === 'bisup_support') {
+      return NextResponse.json({ error: 'Use the Bisup Support playground for this provider.' }, { status: 409 })
+    }
     const testLanguage = SUPPORT_LANGUAGES.find(lang => lang === body.language)
     const result = await generateSupportReply({
       db: supabase, accountId, config, messages, mode: 'auto_reply',

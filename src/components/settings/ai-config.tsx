@@ -39,6 +39,7 @@ import type { AccountMember } from '@/types';
 import { fetchAccountMembers, memberLabel } from '@/lib/account/members';
 import { useTranslations } from 'next-intl';
 import { invalidateAiAccountStatus } from '@/lib/ai/account-status-cache';
+import { BISUP_CHAT_PATH, BISUP_HEALTH_PATH, BISUP_HISTORY_PATH, BISUP_SUPPORT_URL } from '@/lib/ai/bisup-contract';
 
 const MASKED_KEY = '••••••••••••••••';
 
@@ -49,20 +50,22 @@ const HANDOFF_QUEUE = '__queue__';
 const PROVIDER_LABEL: Record<Exclude<AiProvider, 'openai_compatible'>, string> = {
   openai: 'OpenAI',
   anthropic: 'Anthropic (Claude)',
+  bisup_support: 'Bisup Support',
 };
 
 const KEY_PLACEHOLDER: Record<AiProvider, string> = {
   openai: 'sk-...',
   anthropic: 'sk-ant-...',
   openai_compatible: 'your-api-key',
+  bisup_support: '',
 };
 
-export function AiConfig() {
+export function AiConfig({ onProviderSaved }: { onProviderSaved?: (provider: AiProvider | null) => void } = {}) {
   const { accountId } = useAuth();
-  return <AiConfigForm key={accountId} />;
+  return <AiConfigForm key={accountId} onProviderSaved={onProviderSaved} />;
 }
 
-function AiConfigForm() {
+function AiConfigForm({ onProviderSaved }: { onProviderSaved?: (provider: AiProvider | null) => void }) {
   const { accountId, accountRole, profileLoading } = useAuth();
   const canEdit = accountRole ? canEditSettings(accountRole) : false;
   const t = useTranslations('Settings.aiConfig');
@@ -74,8 +77,10 @@ function AiConfigForm() {
 
   const [configured, setConfigured] = useState(false);
   const [provider, setProvider] = useState<AiProvider>('openai');
+  const bisup = provider === 'bisup_support';
   const [model, setModel] = useState(AI_PROVIDER_DEFAULT_MODEL.openai);
   const [baseUrl, setBaseUrl] = useState('');
+  const [bisupOrigin, setBisupOrigin] = useState(BISUP_SUPPORT_URL);
   const [apiKey, setApiKey] = useState('');
   const [keyEdited, setKeyEdited] = useState(false);
   const [showKey, setShowKey] = useState(false);
@@ -112,6 +117,7 @@ function AiConfigForm() {
         setProvider(data.provider);
         setModel(data.model);
         setBaseUrl(data.base_url ?? '');
+        if (data.provider === 'bisup_support') setBisupOrigin(data.base_url ?? BISUP_SUPPORT_URL);
         setSystemPrompt(data.system_prompt ?? '');
         setSupportProfile(cleanSupportProfile(data.support_profile));
         setIsActive(data.is_active);
@@ -150,8 +156,9 @@ function AiConfigForm() {
       model === AI_PROVIDER_DEFAULT_MODEL.openai ||
       model === AI_PROVIDER_DEFAULT_MODEL.anthropic ||
       model === AI_PROVIDER_DEFAULT_MODEL.openai_compatible ||
+      model === AI_PROVIDER_DEFAULT_MODEL.bisup_support ||
       model.trim() === '';
-    if (isDefaultModel) setModel(next === 'openai_compatible' ? '' : AI_PROVIDER_DEFAULT_MODEL[next]);
+    if (isDefaultModel || next === 'bisup_support') setModel(next === 'openai_compatible' ? '' : AI_PROVIDER_DEFAULT_MODEL[next]);
   };
 
   const handleSipaluPreset = () => {
@@ -166,7 +173,7 @@ function AiConfigForm() {
     setModel(SIPALU_ONE_MODEL);
   };
 
-  const keyPayload = () => (keyEdited ? apiKey.trim() : undefined);
+  const keyPayload = () => (!bisup && keyEdited ? apiKey.trim() : undefined);
 
   // undefined = leave unchanged; '' typed = null (clear); text = set.
   const embeddingsKeyPayload = () =>
@@ -177,8 +184,8 @@ function AiConfigForm() {
     model: model.trim(),
     base_url: provider === 'openai_compatible' ? baseUrl.trim() : null,
     api_key: keyPayload(),
-    embeddings_api_key: embeddingsKeyPayload(),
-    system_prompt: systemPrompt.trim() || null,
+    embeddings_api_key: bisup ? undefined : embeddingsKeyPayload(),
+    system_prompt: bisup ? null : systemPrompt.trim() || null,
     support_profile: supportProfile,
     is_active: isActive,
     auto_reply_enabled: autoReplyEnabled,
@@ -218,7 +225,7 @@ function AiConfigForm() {
       toast.error(t('missingBaseUrl'));
       return;
     }
-    if (!configured && !keyEdited) {
+    if (!bisup && !configured && !keyEdited) {
       toast.error(t('missingApiKey'));
       return;
     }
@@ -232,6 +239,7 @@ function AiConfigForm() {
       const data = await res.json();
       if (res.ok) {
         invalidateAiAccountStatus();
+        onProviderSaved?.(provider);
         toast.success(t('saveSuccess'));
         await fetchConfig();
       } else {
@@ -252,6 +260,7 @@ function AiConfigForm() {
         invalidateAiAccountStatus();
         toast.success(t('removeSuccess'));
         setConfigured(false);
+        onProviderSaved?.(null);
         setBaseUrl('');
         setHasStoredKey(false);
         setApiKey('');
@@ -306,13 +315,13 @@ function AiConfigForm() {
               <Sparkles className="h-4 w-4 text-primary" /> {t('providerAndKey')}
             </CardTitle>
             <CardDescription>
-              {t('encryptionNotice')}
+              {bisup ? 'The Bisup Support server manages the model, language, memory, and support knowledge.' : t('encryptionNotice')}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={handleSipaluPreset}>
+            {!bisup && <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={handleSipaluPreset}>
               {t('useSipalu')}
-            </Button>
+            </Button>}
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-2">
                 <Label>{t('provider')}</Label>
@@ -332,11 +341,12 @@ function AiConfigForm() {
                     <SelectItem value="openai_compatible">
                       {t('providerOpenAiCompatible')}
                     </SelectItem>
+                    <SelectItem value="bisup_support">{PROVIDER_LABEL.bisup_support}</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
 
-              <div className="space-y-2">
+              {!bisup && <div className="space-y-2">
                 <Label htmlFor="ai-model">{t('model')}</Label>
                 <Input
                   id="ai-model"
@@ -345,7 +355,7 @@ function AiConfigForm() {
                   placeholder={AI_PROVIDER_DEFAULT_MODEL[provider]}
                   disabled={disabled}
                 />
-              </div>
+              </div>}
 
               {provider === 'openai_compatible' && (
                 <div className="space-y-2">
@@ -363,6 +373,15 @@ function AiConfigForm() {
               )}
             </div>
 
+            {bisup ? <div className="space-y-3 rounded-md border p-4 text-sm">
+              <dl className="grid gap-2 sm:grid-cols-[8rem_1fr]">
+                <dt>Base URL</dt><dd className="break-all font-mono">{bisupOrigin}</dd>
+                <dt>Chat</dt><dd className="break-all font-mono">{BISUP_CHAT_PATH}</dd>
+                <dt>History</dt><dd className="break-all font-mono">{BISUP_HISTORY_PATH}</dd>
+                <dt>Health</dt><dd className="break-all font-mono">{BISUP_HEALTH_PATH}</dd>
+              </dl>
+              <Button variant="outline" onClick={handleTest} disabled={disabled || testing}>{testing ? 'Checking…' : 'Check API health'}</Button>
+            </div> : <>
             <div className="space-y-2">
               <Label htmlFor="ai-key">{t('apiKey')}</Label>
               <div className="flex gap-2">
@@ -444,6 +463,7 @@ function AiConfigForm() {
                 })}
               </p>
             </div>
+            </>}
           </CardContent>
         </Card>
 
@@ -455,7 +475,7 @@ function AiConfigForm() {
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="space-y-2">
+            {!bisup && <div className="space-y-2">
               <Label htmlFor="ai-prompt">{t('businessContext')}</Label>
               <Textarea
                 id="ai-prompt"
@@ -465,7 +485,7 @@ function AiConfigForm() {
                 rows={5}
                 disabled={disabled}
               />
-            </div>
+            </div>}
 
             <div className="flex items-center justify-between gap-4 rounded-md border border-border p-3">
               <div>
@@ -498,6 +518,16 @@ function AiConfigForm() {
                 disabled={disabled || !isActive}
               />
             </div>
+
+            {bisup && <div className="space-y-2">
+              <Label htmlFor="bisup-resolution">When Bisup Support resolves a chat</Label>
+              <select id="bisup-resolution" className="w-full rounded-md border bg-background p-2 text-sm" disabled={disabled}
+                value={supportProfile.bisupResolution ?? 'close'}
+                onChange={event => setSupportProfile({ ...supportProfile, bisupResolution: event.target.value === 'close' ? 'close' : 'leave_open' })}>
+                <option value="close">Close the inbox conversation</option>
+                <option value="leave_open">Keep the inbox conversation open</option>
+              </select>
+            </div>}
 
             <div className="flex items-center justify-between gap-4">
               <div>
@@ -552,9 +582,9 @@ function AiConfigForm() {
           </CardContent>
         </Card>
 
-        <AiSupportProfile profile={supportProfile} setProfile={setSupportProfile} members={members} disabled={disabled} />
+        <AiSupportProfile profile={supportProfile} setProfile={setSupportProfile} members={members} disabled={disabled} centralized={bisup} />
 
-        <AiKnowledgeCard
+        {!bisup && <AiKnowledgeCard
           accountId={accountId}
           canEdit={canEdit}
           hasEmbeddingsKey={
@@ -562,7 +592,7 @@ function AiConfigForm() {
               ? embeddingsKey.trim().length > 0
               : hasStoredEmbeddingsKey
           }
-        />
+        />}
 
         <div className="flex items-center justify-between">
           {configured ? (

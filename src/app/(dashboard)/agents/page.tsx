@@ -6,6 +6,9 @@ import { Bot, Sparkles, Settings2, BarChart3 } from 'lucide-react';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { AiPlayground } from '@/components/agents/ai-playground';
 import { AiUsageCard } from '@/components/agents/ai-usage';
+import { BisupPlayground } from '@/components/agents/bisup-playground';
+import { BisupReport } from '@/components/agents/bisup-report';
+import type { AiProvider } from '@/lib/ai/types';
 import { AiConfig } from '@/components/settings/ai-config';
 import { useAuth } from '@/hooks/use-auth';
 import { canEditSettings } from '@/lib/auth/roles';
@@ -17,6 +20,7 @@ export default function AgentsPage() {
   const { accountId, accountRole } = useAuth();
   const canViewUsage = accountRole ? canEditSettings(accountRole) : false;
   const [tab, setTab] = useState<Tab>('playground');
+  const [provider, setProvider] = useState<AiProvider | null>(null);
   const [decided, setDecided] = useState(false);
 
   // Land first-time users on Setup, returning users on the Playground.
@@ -26,7 +30,10 @@ export default function AgentsPage() {
       try {
         const res = await fetch('/api/ai/config');
         const data = await res.json().catch(() => ({}));
-        if (!cancelled) setTab(data?.configured ? 'playground' : 'setup');
+        if (!cancelled) {
+          setProvider(data.provider ?? null);
+          setTab(data?.configured ? 'playground' : 'setup');
+        }
       } catch {
         if (!cancelled) setTab('setup');
       } finally {
@@ -36,7 +43,7 @@ export default function AgentsPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [accountId]);
 
   return (
     <div>
@@ -71,16 +78,17 @@ export default function AgentsPage() {
           </TabsList>
 
           <TabsContent value="playground" className="mt-4">
-            <AiPlayground key={accountId} onGoToSetup={() => setTab('setup')} />
+            {provider === 'bisup_support' ? <BisupPlayground key={accountId} /> :
+              <AiPlayground key={accountId} onGoToSetup={() => setTab('setup')} />}
           </TabsContent>
 
           <TabsContent value="setup" className="mt-4">
-            <AiConfig />
+            <AiConfig onProviderSaved={setProvider} />
           </TabsContent>
 
           {canViewUsage && (
             <TabsContent value="usage" className="mt-4">
-              <AiUsageCard />
+              {provider === 'bisup_support' ? <BisupReport key={accountId} /> : <AiUsageCard />}
             </TabsContent>
           )}
         </Tabs>

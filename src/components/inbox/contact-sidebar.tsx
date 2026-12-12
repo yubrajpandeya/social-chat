@@ -288,7 +288,7 @@ export function ContactSidebar({ contact, conversation }: ContactSidebarProps) {
           )}
 
           {/* Divider */}
-          {canManageContactTags && contact.email && <WhmcsCustomerPanel key={contact.id} contactId={contact.id} />}
+          {canManageContactTags && conversation && <WhmcsCustomerPanel key={conversation.id} conversationId={conversation.id} />}
           <div className="my-4 border-t border-border" />
 
           {/* Tags */}

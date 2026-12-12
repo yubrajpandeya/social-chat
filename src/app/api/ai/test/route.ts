@@ -7,6 +7,7 @@ import { AiError, type AiProvider } from '@/lib/ai/types'
 import { normalizeOpenAiCompatibleBaseUrl } from '@/lib/ai/providers/openai-compatible'
 import { canReuseStoredAiKey } from '@/lib/ai/stored-key'
 import { getT } from '@/lib/i18n/translate'
+import { bisupHealth } from '@/lib/ai/providers/bisup-support'
 
 const t = getT('Api')
 
@@ -32,6 +33,15 @@ export async function POST(request: Request) {
     }
 
     const provider = body.provider as AiProvider
+    if (provider === 'bisup_support') {
+      try {
+        await bisupHealth(accountId)
+        return NextResponse.json({ ok: true })
+      } catch (error) {
+        if (error instanceof AiError) return NextResponse.json({ error: error.message, code: error.code }, { status: error.status })
+        throw error
+      }
+    }
     if (provider !== 'openai' && provider !== 'anthropic' && provider !== 'openai_compatible') {
       return NextResponse.json(
         { error: t('ai.providerInvalid') },

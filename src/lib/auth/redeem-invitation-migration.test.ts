@@ -16,6 +16,9 @@ const tablesWithoutDomainData = new Set([
   "pending_message_statuses",
   "meta_channel_grants",
   "meta_channel_audit", // Operational log. A retired workspace's audit entries expire independently.
+  "support_security_audit", // Event counters without customer data.
+  "bisup_provider_requests", // Short-lived quota reservations.
+  "bisup_language_reviews", // Synthetic playground quality metrics.
 ]);
 
 function accountScopedTables(): Set<string> {

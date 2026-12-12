@@ -5,6 +5,7 @@ import { retrieveKnowledge } from './knowledge'
 import { latestUserMessage } from './query'
 import type { SupportLanguage } from './support-profile'
 import type { AiConfig, ChatMessage } from './types'
+import { containsSupportSecret } from '@/lib/integrations/whmcs'
 
 export async function generateSupportReply(args: {
   db: SupabaseClient
@@ -18,13 +19,15 @@ export async function generateSupportReply(args: {
   authorizedAccountContext?: string
 }) {
   const { db, accountId, config, messages, mode, testLanguage, authorizedAccountContext } = args
-  const knowledge = args.useKnowledge === false ? [] : await retrieveKnowledge(db, accountId, config, latestUserMessage(messages))
+  const safeMessages = accountId === process.env.WHMCS_WORKSPACE_ID ? messages.map(message =>
+    containsSupportSecret(message.content) ? { ...message, content: '[Sensitive message omitted]' } : message) : messages
+  const knowledge = args.useKnowledge === false ? [] : await retrieveKnowledge(db, accountId, config, latestUserMessage(safeMessages))
   const systemPrompt = buildSystemPrompt({
     userPrompt: config.systemPrompt, workspaceName: config.workspaceName, profile: config.supportProfile,
     mode, knowledge, testLanguage, authorizedAccountContext,
   })
   const started = performance.now()
-  const transcript = messages.map(message => ({
+  const transcript = safeMessages.map(message => ({
     ...message,
     content: stripHandoffMarkers(message.content) || '[Message omitted]',
   }))
