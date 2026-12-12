@@ -1,5 +1,10 @@
 import { AiError, type ProviderResult } from '../types'
-import { MAX_OUTPUT_TOKENS } from '../defaults'
+import {
+  MAX_OUTPUT_TOKENS,
+  SIPALU_ONE_CHAT_ENDPOINT,
+  SIPALU_ONE_MAX_OUTPUT_TOKENS,
+  SIPALU_ONE_MODEL,
+} from '../defaults'
 import {
   mergeConsecutive,
   normalizeUsage,
@@ -102,6 +107,7 @@ export async function generateOpenAiCompatible(
 ): Promise<ProviderResult> {
   const { apiKey, model, systemPrompt, messages, timeoutMs, baseUrl } = args
   const endpoint = normalizeOpenAiCompatibleBaseUrl(baseUrl ?? '')
+  const isSipaluOne = endpoint === SIPALU_ONE_CHAT_ENDPOINT || model === SIPALU_ONE_MODEL
 
   let deliverable = false
   try {
@@ -126,7 +132,8 @@ export async function generateOpenAiCompatible(
       body: JSON.stringify({
         model,
         messages: [{ role: 'system', content: systemPrompt }, ...mergeConsecutive(messages)],
-        max_tokens: MAX_OUTPUT_TOKENS,
+        stream: false,
+        max_tokens: isSipaluOne ? SIPALU_ONE_MAX_OUTPUT_TOKENS : MAX_OUTPUT_TOKENS,
       }),
       signal: AbortSignal.timeout(timeoutMs),
     }, { allowPrivateHosts: allowedPrivateHosts() })

@@ -26,7 +26,12 @@ import {
 } from '@/components/ui/select';
 import { SettingsPanelHead } from './settings-panel-head';
 import { AiKnowledgeCard } from './ai-knowledge';
-import { AI_PROVIDER_DEFAULT_MODEL } from '@/lib/ai/defaults';
+import {
+  AI_PROVIDER_DEFAULT_MODEL,
+  SIPALU_ONE_BASE_URL,
+  SIPALU_ONE_CHAT_ENDPOINT,
+  SIPALU_ONE_MODEL,
+} from '@/lib/ai/defaults';
 import type { AiProvider } from '@/lib/ai/types';
 import type { AccountMember } from '@/types';
 import { fetchAccountMembers, memberLabel } from '@/lib/account/members';
@@ -138,6 +143,18 @@ export function AiConfig() {
       model === AI_PROVIDER_DEFAULT_MODEL.openai_compatible ||
       model.trim() === '';
     if (isDefaultModel) setModel(next === 'openai_compatible' ? '' : AI_PROVIDER_DEFAULT_MODEL[next]);
+  };
+
+  const handleSipaluPreset = () => {
+    const currentUrl = baseUrl.trim().replace(/\/+$/, '');
+    const sameEndpoint = currentUrl === SIPALU_ONE_BASE_URL || currentUrl === SIPALU_ONE_CHAT_ENDPOINT;
+    if (provider !== 'openai_compatible' || !sameEndpoint) {
+      setApiKey('');
+      setKeyEdited(false);
+    }
+    setProvider('openai_compatible');
+    setBaseUrl(SIPALU_ONE_BASE_URL);
+    setModel(SIPALU_ONE_MODEL);
   };
 
   const keyPayload = () => (keyEdited ? apiKey.trim() : undefined);
@@ -282,15 +299,7 @@ export function AiConfig() {
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => {
-              if (provider !== 'openai_compatible' || baseUrl !== 'https://llm.sipalu.ai/v1') {
-                setApiKey('');
-                setKeyEdited(true);
-              }
-              setProvider('openai_compatible');
-              setBaseUrl('https://llm.sipalu.ai/v1');
-              setModel('sipalu-one');
-            }}>
+            <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={handleSipaluPreset}>
               {t('useSipalu')}
             </Button>
             <div className="grid gap-4 sm:grid-cols-2">

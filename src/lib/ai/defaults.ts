@@ -16,6 +16,11 @@ export const AI_PROVIDER_DEFAULT_MODEL: Record<AiProvider, string> = {
   openai_compatible: 'model-id',
 }
 
+export const SIPALU_ONE_BASE_URL = 'https://llm.sipalu.ai/v1'
+export const SIPALU_ONE_CHAT_ENDPOINT = `${SIPALU_ONE_BASE_URL}/chat/completions`
+export const SIPALU_ONE_MODEL = 'sipalu-one'
+export const SIPALU_ONE_MAX_OUTPUT_TOKENS = 480
+
 /**
  * Sentinel the model is instructed to emit (in auto-reply mode) when it
  * can't confidently help and a human should take over. Parsed and

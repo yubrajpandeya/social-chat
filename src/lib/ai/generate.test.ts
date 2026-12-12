@@ -6,6 +6,7 @@ vi.mock('@/lib/webhooks/pinned-fetch', () => ({
 }))
 import { generateReply, parseGeneration } from './generate'
 import { AiError, type AiConfig } from './types'
+import * as ssrf from '@/lib/webhooks/ssrf'
 
 function config(overrides: Partial<AiConfig> = {}): AiConfig {
   return {
@@ -42,7 +43,10 @@ function errResponse(status: number, json: unknown): Response {
 beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn())
 })
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
 
 describe('parseGeneration', () => {
   it('returns text with no handoff', () => {
@@ -201,6 +205,55 @@ describe('generateReply — Anthropic', () => {
 
 
 describe('generateReply — OpenAI-compatible', () => {
+  it.each([
+    {
+      baseUrl: 'https://llm.sipalu.ai/v1',
+      endpoint: 'https://llm.sipalu.ai/v1/chat/completions',
+      model: 'sipalu-one',
+    },
+    {
+      baseUrl: 'https://llm.sipalu.ai/v1/chat/completions/',
+      endpoint: 'https://llm.sipalu.ai/v1/chat/completions',
+      model: 'custom-model',
+    },
+    {
+      baseUrl: 'https://llm.example.com/v1',
+      endpoint: 'https://llm.example.com/v1/chat/completions',
+      model: 'sipalu-one',
+    },
+  ])('sends the Sipalu One vLLM request for $baseUrl and $model', async ({ baseUrl, endpoint, model }) => {
+    vi.spyOn(ssrf, 'isDeliverableUrl').mockResolvedValueOnce(true)
+    const fetchMock = vi.mocked(fetch).mockResolvedValue(
+      okResponse({ choices: [{ message: { content: 'Check the error log.' } }] }),
+    )
+
+    const messages = [
+      { role: 'user', content: 'My site is down.' },
+      { role: 'assistant', content: 'What error do you see?' },
+      { role: 'user', content: 'HTTP 500.' },
+    ] as const
+    const result = await generateReply({
+      config: config({ provider: 'openai_compatible', model, baseUrl, apiKey: 'vllm-test-key' }),
+      systemPrompt: 'You are a Bisup hosting support assistant.',
+      messages: [...messages],
+    })
+
+    expect(fetchMock).toHaveBeenCalledOnce()
+    const [url, opts] = fetchMock.mock.calls[0]
+    expect(url).toBe(endpoint)
+    expect(opts).toMatchObject({
+      method: 'POST',
+      headers: { Authorization: 'Bearer vllm-test-key', 'Content-Type': 'application/json' },
+    })
+    expect(JSON.parse(String(opts?.body))).toEqual({
+      model,
+      messages: [{ role: 'system', content: 'You are a Bisup hosting support assistant.' }, ...messages],
+      stream: false,
+      max_tokens: 480,
+    })
+    expect(result.text).toBe('Check the error log.')
+  })
+
   it('uses the configured endpoint and max_tokens', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(

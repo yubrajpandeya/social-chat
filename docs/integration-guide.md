@@ -45,7 +45,11 @@ Configure the site's Content Security Policy to permit the script, logo image, a
 
 ## Sipalu One
 
-Open **AI Agents → Configuration** and select **Use Sipalu One**. The preset uses model `sipalu-one` and base URL `https://llm.sipalu.ai/v1`. Enter the workspace's Sipalu key, test it, and save. Review the workspace knowledge base before enabling WhatsApp auto-replies. Use the playground to verify English, Nepali and Roman Nepali behavior against the workspace's own examples.
+Open **AI Agents → Configuration** and select **Use Sipalu One**. The preset fills the **OpenAI-compatible API** provider, base URL `https://llm.sipalu.ai/v1`, and model `sipalu-one`. Enter your deployment's vLLM API key, select **Test key**, and save. The base URL and model are editable for deployments with different settings.
+
+Bisup Chat sends the system instructions and conversation history in a JSON `POST` to `https://llm.sipalu.ai/v1/chat/completions` with bearer authentication, `stream: false`, and `max_tokens: 480`. It reads the reply from `choices[0].message.content`. See the [vLLM Chat API documentation](https://docs.vllm.ai/en/latest/serving/online_serving/openai_compatible_server/#chat-api).
+
+Review the workspace knowledge base before enabling WhatsApp auto-replies. Use the playground to verify English, Nepali and Roman Nepali behavior against the workspace's own examples.
 
 ## WHMCS
 
