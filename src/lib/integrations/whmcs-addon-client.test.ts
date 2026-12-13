@@ -9,6 +9,7 @@ const env = {
   BISUP_WORKSPACE: workspace,
   BISUP_SECRET: 'd4'.repeat(32),
 }
+const grantToken = 'e7'.repeat(32)
 const config = getWhmcsAddonConfig(workspace, env)!
 const fixture = {
   method: 'POST' as const,
@@ -53,22 +54,22 @@ describe('WHMCS addon credentials and BS1 signing', () => {
 
 describe('WHMCS addon transport', () => {
   it('signs the encoded route and exact request bytes with a fresh 32-byte nonce', async () => {
-    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (...args) => Response.json({ accepted: args.length > 0 }))
-    const path = '/api/v1/support/services?page=2&limit=10'
-    await requestWhmcsAddon(config, { method: 'GET', logicalPath: path, conversation, grant: 'fixture-grant' })
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (...args) => Response.json({ ok: true, data: { accepted: args.length > 0 } }))
+    const path = '/api/v1/support/services/page/50'
+    await requestWhmcsAddon(config, { method: 'GET', logicalPath: path, conversation, grant: grantToken })
     await requestWhmcsAddon(config, { method: 'POST', logicalPath: fixture.logicalPath, conversation, body: JSON.parse(fixture.rawBody) })
 
     const [first, second] = fetch.mock.calls
     const headers = new Headers(first[1]?.headers)
     expect((first[0] as URL).searchParams.get('route')).toBe(path)
-    expect(headers.get('X-Bisup-Grant')).toBe('fixture-grant')
+    expect(headers.get('X-Bisup-Grant')).toBe(grantToken)
     expect(headers.get('X-Bisup-Integration')).toBe('bisup-chat')
     expect(headers.get('X-Bisup-Workspace')).toBe(workspace)
     expect(headers.get('X-Bisup-Conversation')).toBe(conversation)
     const nonce = headers.get('X-Bisup-Nonce')!
     expect(nonce).toMatch(/^[a-f0-9]{64}$/)
     expect(headers.get('X-Bisup-Signature')).toBe(signWhmcsAddonRequest(config, {
-      method: 'GET', logicalPath: path, conversation, grant: 'fixture-grant', nonce,
+      method: 'GET', logicalPath: path, conversation, grant: grantToken, nonce,
       timestamp: headers.get('X-Bisup-Timestamp')!, rawBody: '',
     }))
     expect(first[1]).toMatchObject({ body: undefined, cache: 'no-store', redirect: 'error' })
@@ -112,7 +113,7 @@ describe('WHMCS addon transport', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
       const request = new Request(url, init)
       recorded = request.clone()
-      return Response.json({}, { status: await verify(request) })
+      return Response.json({ ok: true, data: {} }, { status: await verify(request) })
     })
     await requestWhmcsAddon(config, { method: 'POST', logicalPath: fixture.logicalPath, conversation, body: {} })
     expect(await verify(recorded!.clone())).toBe(401)

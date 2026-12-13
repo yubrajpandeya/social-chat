@@ -3,23 +3,26 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getWhmcsConfig } from './whmcs'
 import { disconnectVerification, issueVerification, verificationState, type VerificationJob } from './whmcs-verification'
 import { workWhmcsVerification } from './whmcs-verification-worker'
-import { fixtureChannel, fixtureContract, fixtureConversation, fixtureExpiry, fixtureIdentity, fixtureWorkspace } from './whmcs-addon.fixture'
+import { fixtureChannel, fixtureConversation, fixtureExpiry, fixtureWorkspace } from './whmcs-addon.fixture'
 
 const mock = vi.hoisted(() => {
   process.env.ENCRYPTION_KEY = '95'.repeat(32)
   return { send: vi.fn() }
 })
-vi.mock('./whmcs-addon-contract', () => ({ installedWhmcsContract: () => fixtureContract }))
 vi.mock('@/lib/ai/support-delivery', () => ({ deliverSupportText: mock.send }))
 
 const challenge = 'ea'.repeat(32)
 const id = '00000000-0000-4000-8000-000000000104'
-const token = 'synthetic-grant-77'
-const url = 'https://portal.example.test/clientarea?challenge=' + challenge
+const token = 'e7'.repeat(32)
+const grantId = 'd2'.repeat(32)
+const ok = (data: object) => Response.json({ ok: true, data })
+const unixExpiry = () => Math.floor(Date.parse(fixtureExpiry()) / 1000)
+const wireIdentity = () => ({ grant_id: grantId, client_id: 12, user_id: 21, scopes: ['account:read'], expires: unixExpiry() })
+const url = 'https://portal.example.test/index.php?m=bisup_support&challenge=' + challenge
 const inboundAt = new Date().toISOString()
 type Data = Record<string, unknown>
 
-function makeDb() {
+function makeDb(channel = 'messenger') {
   let job: (Omit<VerificationJob, 'step'> & { step: string; state: string }) | null = null
   let session: Data | null = null
   const rpc = vi.fn(async (name: string, args: Data) => {
@@ -30,7 +33,7 @@ function makeDb() {
           external_id: null, encrypted_approval_url: null, state: 'creating', step: 'create', language: 'en',
           inbound_at: inboundAt, inquiry: (args.p_inquiry ?? null) as VerificationJob['inquiry'], record_id: null,
           verified_session_id: null, expires_at: fixtureExpiry(), lease_id: 'lease', poll_attempts: 1 }
-        return { data: [{ id, channel: 'messenger' }] }
+        return { data: [{ id, channel }] }
       case 'claim_whmcs_addon_work':
         if (!job || !['link','poll','notify'].includes(job.step)) return { data: [] }
         job.lease_id = 'lease'
@@ -78,26 +81,24 @@ function makeDb() {
   return { db: { from, rpc } as unknown as SupabaseClient, rpc, job: () => job, session: () => session }
 }
 
-function upstream(status = 'approved') {
+function upstream(status = 'approved', channel = 'messenger') {
   return vi.spyOn(globalThis, 'fetch').mockImplementation(async (uri, init) => {
     const route = (uri as URL).searchParams.get('route')
     const headers = new Headers(init?.headers)
     expect(headers.get('X-Bisup-Workspace')).toBe(fixtureWorkspace)
     expect(headers.get('X-Bisup-Conversation')).toBe(fixtureConversation)
     if (route === '/api/v1/support/challenges') {
-      expect(JSON.parse(String(init?.body))).toMatchObject({ channel: 'messenger', scopes: expect.arrayContaining(['account:read']) })
-      return Response.json({ fixture_challenge: { reference: challenge, approval: url, expiry: fixtureExpiry() } })
+      expect(JSON.parse(String(init?.body))).toMatchObject({ channel, scopes: ['account:read'] })
+      return ok({ challenge_id: challenge, verification_url: url, expires: unixExpiry() })
     }
-    if (route === '/api/v1/support/challenges/' + challenge) return Response.json({ fixture_challenge_state: status })
+    if (route === '/api/v1/support/challenges/' + challenge) return ok({ status })
     if (route === '/api/v1/support/challenges/' + challenge + '/verify') {
-      return Response.json({ fixture_grant: { ...fixtureIdentity(['account:read']), token } })
+      return ok({ ...wireIdentity(), grant_token: token })
     }
     expect(headers.get('X-Bisup-Grant')).toBe(token)
-    if (route === '/api/v1/support/sessions/validate') return Response.json({ fixture_session: { status: 'valid', ...fixtureIdentity(['account:read']) } })
-    if (route === '/api/v1/support/account') return Response.json({ fixture_record: {
-      id: '12', client: '12', name: 'Fixture', email: 'demo@example.test', status: 'Active',
-    } })
-    if (route === '/api/v1/support/sessions/revoke') return Response.json({ fixture_revoked: true })
+    if (route === '/api/v1/support/sessions/validate') return ok(wireIdentity())
+    if (route === '/api/v1/support/account') return ok({ client_id: 12, display_name: 'Fixture', masked_email: 'd***@***', status: 'Active' })
+    if (route === '/api/v1/support/sessions/revoke') return ok({ revoked: true })
     throw new Error('Unexpected synthetic WHMCS route.')
   })
 }
@@ -143,8 +144,8 @@ describe('WHMCS addon verification lifecycle', () => {
     await expect(verificationState(db,fixtureWorkspace,fixtureConversation)).resolves.toMatchObject({ state: 'revoked', grant: null })
   })
 
-  it.each(['declined','expired','revoked'])('settles %s challenges without exchange or confirmation', async state => {
-    const fetch = upstream(state)
+  it.each([['cancelled','declined'], ['expired','expired']])('settles %s challenges without exchange or confirmation', async (status,state) => {
+    const fetch = upstream(status)
     const { db } = makeDb()
     const config = getWhmcsConfig(fixtureWorkspace)!
     await issueVerification(db,config,input)
@@ -155,10 +156,15 @@ describe('WHMCS addon verification lifecycle', () => {
     await expect(verificationState(db,fixtureWorkspace,fixtureConversation)).resolves.toMatchObject({ state, grant: null })
   })
 
+  it('maps website chat to the addon webchat channel', async () => {
+    const fetch = upstream('approved', 'webchat')
+    const { db } = makeDb('website_chat')
+    await expect(issueVerification(db, getWhmcsConfig(fixtureWorkspace)!, input)).resolves.toBe('started')
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
   it('rejects an untrusted approval destination before queuing its link', async () => {
-    vi.spyOn(globalThis,'fetch').mockResolvedValue(Response.json({
-      fixture_challenge: { reference: challenge, approval: 'https://outside.example.test', expiry: fixtureExpiry() },
-    }))
+    vi.spyOn(globalThis,'fetch').mockResolvedValue(ok({ challenge_id: challenge, verification_url: 'https://outside.example.test', expires: unixExpiry() }))
     const { db, job } = makeDb()
     const config = getWhmcsConfig(fixtureWorkspace)!
     await expect(issueVerification(db,config,input)).resolves.toBe('unavailable')

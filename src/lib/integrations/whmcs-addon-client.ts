@@ -25,7 +25,7 @@ export function getWhmcsAddonConfig(accountId: string, env: Readonly<Record<stri
   const { WHMCS_URL, BISUP_INTEGRATION, BISUP_WORKSPACE, BISUP_SECRET } = env
   if (!BISUP_WORKSPACE || !UUID.test(BISUP_WORKSPACE) || accountId !== BISUP_WORKSPACE ||
       !BISUP_INTEGRATION || !/^[A-Za-z0-9_.-]+$/.test(BISUP_INTEGRATION) ||
-      !BISUP_SECRET || !/^(?:[0-9a-f]{2})+$/i.test(BISUP_SECRET)) return null
+      !BISUP_SECRET || !/^[0-9a-f]{64}$/.test(BISUP_SECRET)) return null
 
   const base = URL.parse(WHMCS_URL ?? '')
   if (!base || base.protocol !== 'https:' || base.username || base.password || base.search || base.hash) return null
@@ -64,7 +64,7 @@ export function signWhmcsAddonRequest(config: AddonConfig, args: {
 }
 
 export class WhmcsAddonError extends Error {
-  constructor(readonly status: number | null, readonly retryAfterSeconds?: number) {
+  constructor(readonly status: number | null, readonly retryAfterSeconds?: number, readonly code?: string) {
     super('The WHMCS verification addon could not complete the request.')
     this.name = 'WhmcsAddonError'
   }
@@ -72,10 +72,8 @@ export class WhmcsAddonError extends Error {
 
 export async function requestWhmcsAddon(config: AddonConfig, args: RequestOptions): Promise<unknown> {
   const { method, logicalPath, conversation, grant = '', body } = args
-  const pathname = logicalPath.split('?')[0]
-  if (!UUID.test(conversation) || !pathname.startsWith(WHMCS_SUPPORT_PATH + '/') ||
-      !/^\/[A-Za-z0-9/_-]+$/.test(pathname) || /[\s#]/u.test(logicalPath) ||
-      /[\x00-\x20\x7f]/u.test(grant) || (method === 'GET' && body !== undefined)) {
+  if (!UUID.test(conversation) || !/^\/api\/v1\/support\/[a-z0-9/-]{1,150}$/.test(logicalPath) ||
+      (grant !== '' && !/^[a-f0-9]{64}$/.test(grant)) || (method === 'GET' && body !== undefined)) {
     throw new WhmcsAddonError(null)
   }
 
@@ -91,7 +89,7 @@ export async function requestWhmcsAddon(config: AddonConfig, args: RequestOption
       method,
       headers: {
         Accept: 'application/json',
-        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        'Content-Type': 'application/json',
         'X-Bisup-Integration': config.integration,
         'X-Bisup-Workspace': config.workspace,
         'X-Bisup-Conversation': conversation,
@@ -105,13 +103,23 @@ export async function requestWhmcsAddon(config: AddonConfig, args: RequestOption
       redirect: 'error',
       signal: AbortSignal.timeout(8_000),
     })
+    const envelope: unknown = await response.json().catch(() => null)
+    const result = envelope && typeof envelope === 'object' && !Array.isArray(envelope)
+      ? envelope as Record<string, unknown> : null
     if (!response.ok) {
       const retryAfter = response.headers.get('Retry-After')
       const seconds = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter)
         : retryAfter ? Math.ceil((Date.parse(retryAfter) - Date.now()) / 1000) : NaN
-      throw new WhmcsAddonError(response.status, Number.isFinite(seconds) ? Math.max(0, seconds) : undefined)
+      const code = result?.ok === false && typeof result.error === 'string' &&
+        ['invalid_grant', 'permissions_changed', 'not_found', 'not_approved'].includes(result.error)
+        ? result.error : undefined
+      throw new WhmcsAddonError(response.status, Number.isFinite(seconds) ? Math.max(0, seconds) : undefined, code)
     }
-    return response.status === 204 ? null : await response.json()
+    const data = result?.data
+    if (result?.ok !== true || !data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new WhmcsAddonError(response.status)
+    }
+    return data
   } catch (error) {
     if (error instanceof WhmcsAddonError) throw error
     throw new WhmcsAddonError(null)

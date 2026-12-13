@@ -1,9 +1,11 @@
+import { bisupSupportRcContract } from './whmcs-addon-codec'
+
 /**
  * Internal data contract. Only a decoder verified against the installed
  * addon may cross the production boundary. Test fixtures implement this
  * interface separately and are never selected by runtime configuration.
  */
-export type AddonIdentity = { userId: string; clientId: string; scopes: string[]; expiresAt: string }
+export type AddonIdentity = { grantId?: string; userId: string; clientId: string; scopes: string[]; expiresAt: string }
 export type AddonGrant = AddonIdentity & { token: string }
 export type AddonChallenge = { id: string; approvalUrl: string; expiresAt: string }
 export type AddonChallengeState = 'pending' | 'approved' | 'declined' | 'expired' | 'revoked' | 'failed'
@@ -19,7 +21,8 @@ export type WhmcsRecords = {
   tickets: { id: string; number: string; status: string; subject: string }
 }
 export type RecordKind = keyof WhmcsRecords
-export type OwnedRecord<T> = { record: T; clientId: string }
+/** Null means the addon enforced ownership under the signed grant without returning an owner field. */
+export type OwnedRecord<T> = { record: T; clientId: string | null }
 
 export type TicketWrite =
   | { action: 'ticket.create'; subject: string; description: string; departmentId: string; serviceId?: string }
@@ -31,7 +34,7 @@ export interface WhmcsAddonContract {
   grant(value: unknown): AddonGrant
   session(value: unknown): AddonSessionState
   revocation(value: unknown): boolean
-  records<K extends RecordKind>(value: unknown, kind: K, single: boolean): {
+  records<K extends RecordKind>(value: unknown, kind: K, single: boolean, offset: number): {
     items: OwnedRecord<WhmcsRecords[K]>[]
     nextPath: string | null
   }
@@ -43,9 +46,6 @@ export interface WhmcsAddonContract {
   }
 }
 
-export function installedWhmcsContract(): WhmcsAddonContract | null {
-  // The handoff gives the request/signing protocol and route list. It
-  // omits response schemas, pagination and ticket write encoding.
-  // Replace this selection only with a verified addon codec.
-  return null
+export function installedWhmcsContract(): WhmcsAddonContract {
+  return bisupSupportRcContract
 }

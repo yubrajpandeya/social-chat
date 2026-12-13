@@ -2,7 +2,7 @@
 
 ## Deployment status
 
-Bisup Chat includes the queue, support provider, signed WHMCS verification workflow, staff sidebar, ticket workflow, and diagnostics. The support server and WHMCS addon deploy independently. Confirm the production Bisup Support token, quota, and scope with its owner. The WHMCS adapter stays disabled until the installed addon response schemas are verified.
+Bisup Chat includes the queue, support provider, signed WHMCS verification workflow, staff sidebar, ticket workflow, and diagnostics. The support server and WHMCS addon deploy independently. Confirm the production Bisup Support token, quota, and scope with its owner. The WHMCS adapter supports verification and customer reads with the RC addon, Login Hotfix and Secure Link Patch v3. Keep `BISUP_WHMCS_TICKET_WRITES=false` pending separate validation of ticket operations.
 
 ## Bisup Support API
 

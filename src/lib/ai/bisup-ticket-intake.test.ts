@@ -17,9 +17,11 @@ vi.mock('@/lib/integrations/whmcs-verification', () => ({
 const requestId = '11111111-2222-3333-4444-555555555555'
 const grant: WhmcsGrant = {
   id: 'grant-1', account_id: fixtureWorkspace, channel_id: fixtureChannel, conversation_id: fixtureConversation,
-  client_id: '12', addon_user_id: '21', token: 'synthetic-grant', scopes: ['services','ticket.create'],
+  client_id: '12', addon_user_id: '21', token: 'e7'.repeat(32), scopes: ['services','ticket.create'],
   verified_at: new Date().toISOString(), expires_at: new Date(Date.now() + 60_000).toISOString(), revoked_at: null,
 }
+
+const ok = (data: object) => Response.json({ ok: true, data })
 
 type DraftRow = { id: string; session_id: string; intake_step: string | null; payload: unknown; state: string }
 
@@ -61,11 +63,11 @@ function harness() {
     const route = (url as URL).searchParams.get('route')
     const own = { id: '42', client: '12', name: 'WordPress Hosting', status: 'Active', domain: '', renewal: '' }
     const other = { ...own, id: '43', client: '13', name: 'Other client' }
-    if (route === '/api/v1/support/services') return Response.json({ fixture_records: [own, other] })
-    if (route === '/api/v1/support/services/42') return Response.json({ fixture_record: own })
-    if (route === '/api/v1/support/services/43') return Response.json({ fixture_record: other })
-    if (route === '/api/v1/support/sessions/validate') return Response.json({ fixture_session: { status: 'valid', ...fixtureIdentity() } })
-    if (route === '/api/v1/support/tickets') return Response.json({ fixture_ticket_result: { id: '60', number: '123456' } })
+    if (route === '/api/v1/support/services') return ok({ fixture_records: [own, other] })
+    if (route === '/api/v1/support/services/42') return ok({ fixture_record: own })
+    if (route === '/api/v1/support/services/43') return ok({ fixture_record: other })
+    if (route === '/api/v1/support/sessions/validate') return ok({ fixture_session: { status: 'valid', ...fixtureIdentity() } })
+    if (route === '/api/v1/support/tickets') return ok({ fixture_ticket_result: { id: '60', number: '123456' } })
     throw new Error('Unexpected synthetic WHMCS route ' + route)
   })
   const send = (message: string, language: 'en' | 'roman-ne' = 'en') => bisupAccountReply(db, {

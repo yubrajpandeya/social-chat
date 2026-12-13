@@ -4,7 +4,7 @@ import { decrypt, encrypt } from '@/lib/whatsapp/encryption'
 import type { BisupLanguage } from '@/lib/ai/bisup-language'
 import { requestWhmcsAddon, WHMCS_SUPPORT_PATH } from './whmcs-addon-client'
 import type { AddonGrant, AddonChallengeState } from './whmcs-addon-contract'
-import { addonReadScopes, getWhmcsConfig, mapWhmcsScopes, revokeWhmcsGrant, ticketWritesEnabled,
+import { accountScopes, addonReadScope, addonReadScopes, getWhmcsConfig, mapWhmcsScopes, revokeWhmcsGrant, ticketWritesEnabled,
   validateAddonIdentity, validateWhmcsGrant, whmcsId, type AccountScope, type WhmcsConfig, type WhmcsGrant } from './whmcs'
 
 export const uuid = (value: unknown): value is string =>
@@ -22,7 +22,7 @@ export type VerificationJob = {
   verified_session_id: string | null; expires_at: string; lease_id: string; poll_attempts: number
 }
 
-function identityKey(grant: Omit<WhmcsGrant, 'token' | 'scopes' | 'verified_at' | 'expires_at' | 'revoked_at'>) {
+function identityKey(grant: Omit<WhmcsGrant, 'token' | 'addon_grant_id' | 'scopes' | 'verified_at' | 'expires_at' | 'revoked_at'>) {
   return [grant.id, grant.account_id, grant.channel_id, grant.conversation_id, grant.client_id, grant.addon_user_id].join(':')
 }
 
@@ -33,7 +33,17 @@ function openGrant(stored: StoredGrant): WhmcsGrant {
   if (payload.binding !== identityKey(grant) || typeof payload.token !== 'string' || !payload.token) {
     throw new Error('Invalid WHMCS grant binding.')
   }
-  return { ...grant, token: payload.token }
+  return { ...grant, token: payload.token, addon_grant_id: payload.grantId }
+}
+
+function validatedApprovalUrl(config: WhmcsConfig, value: string, challengeId: string) {
+  const url = URL.parse(value)
+  if (!url || url.origin !== config.portal.origin || url.pathname !== new URL('index.php', config.portal).pathname ||
+      url.username || url.password || url.hash || url.searchParams.size !== 2 ||
+      url.searchParams.get('m') !== 'bisup_support' || url.searchParams.get('challenge') !== challengeId) {
+    throw new Error('Invalid WHMCS approval URL.')
+  }
+  return url.href
 }
 
 async function audit(db: SupabaseClient, accountId: string, event: string) {
@@ -42,7 +52,7 @@ async function audit(db: SupabaseClient, accountId: string, event: string) {
 }
 
 export async function issueVerification(db: SupabaseClient, config: WhmcsConfig, args: {
-  conversationId: string; inboundAt: string; language: BisupLanguage; inquiry?: PendingInquiry; recordId?: string
+  conversationId: string; inboundAt: string; language: BisupLanguage; inquiry?: PendingInquiry; recordId?: string; scope?: AccountScope
 }) {
   const accountId = config.addon.workspace
   const { data, error } = await db.rpc('reserve_whmcs_addon_challenge', {
@@ -56,19 +66,20 @@ export async function issueVerification(db: SupabaseClient, config: WhmcsConfig,
     return current.state === 'pending' ? 'pending' : 'unavailable'
   }
   try {
-    const scopes = [...addonReadScopes] as string[]
+    const requested = accountScopes.find(scope => scope === (args.scope ?? args.inquiry))
+    const scopes: string[] = requested ? [addonReadScope(requested)] : [...addonReadScopes]
     if (ticketWritesEnabled(config) && config.contract.ticket) {
       scopes.push(config.contract.ticket.createScope, config.contract.ticket.replyScope)
     }
     const response = await requestWhmcsAddon(config.addon, { method: 'POST', conversation: args.conversationId,
-      logicalPath: WHMCS_SUPPORT_PATH + '/challenges', body: { channel: reservation.channel, scopes } })
+      logicalPath: WHMCS_SUPPORT_PATH + '/challenges',
+      body: { channel: reservation.channel === 'website_chat' ? 'webchat' : reservation.channel, scopes } })
     const challenge = config.contract.challenge(response)
-    const url = URL.parse(challenge.approvalUrl)
+    const url = validatedApprovalUrl(config, challenge.approvalUrl, challenge.id)
     const expires = Date.parse(challenge.expiresAt)
-    if (!/^[0-9a-f]{64}$/.test(challenge.id) || !url || url.origin !== config.portal.origin ||
-        url.username || url.password || !(expires > Date.now())) throw new Error('Invalid WHMCS approval URL.')
+    if (!/^[0-9a-f]{64}$/.test(challenge.id) || !(expires > Date.now())) throw new Error('Invalid WHMCS challenge.')
     const { data: saved, error: saveError } = await db.from('whmcs_addon_challenges').update({
-      external_id: challenge.id, encrypted_approval_url: encrypt(JSON.stringify({ id: reservation.id, url: url.href })),
+      external_id: challenge.id, encrypted_approval_url: encrypt(JSON.stringify({ id: reservation.id, url })),
       state: 'pending', step: 'link', expires_at: new Date(expires).toISOString(),
     }).eq('id', reservation.id).eq('account_id', accountId).eq('conversation_id', args.conversationId)
       .eq('step', 'create').select('id').maybeSingle()
@@ -155,7 +166,8 @@ export async function saveExchange(db: SupabaseClient, config: WhmcsConfig, job:
     conversation_id: job.conversation_id, client_id: grant.clientId, addon_user_id: grant.userId })
   const { data, error } = await db.rpc('complete_whmcs_addon_exchange', {
     p_job: job.id, p_lease: job.lease_id, p_session: sessionId, p_client: grant.clientId, p_user: grant.userId,
-    p_scopes: scopes, p_expires: new Date(grant.expiresAt).toISOString(), p_encrypted: encrypt(JSON.stringify({ binding, token: grant.token })),
+    p_scopes: scopes, p_expires: new Date(grant.expiresAt).toISOString(),
+    p_encrypted: encrypt(JSON.stringify({ binding, token: grant.token, grantId: grant.grantId })),
   })
   if (error) throw error
   return data === true
@@ -176,9 +188,8 @@ export async function exchangeAddonChallenge(config: WhmcsConfig, job: Verificat
 
 export function approvalLink(config: WhmcsConfig, job: VerificationJob) {
   const payload = JSON.parse(decrypt(job.encrypted_approval_url ?? ''))
-  const url = URL.parse(payload.url)
-  if (payload.id !== job.id || !url || url.origin !== config.portal.origin || url.username || url.password) {
+  if (payload.id !== job.id || !job.external_id || typeof payload.url !== 'string') {
     throw new Error('Invalid WHMCS approval URL binding.')
   }
-  return url.href
+  return validatedApprovalUrl(config, payload.url, job.external_id)
 }

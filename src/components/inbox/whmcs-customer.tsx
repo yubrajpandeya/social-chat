@@ -13,6 +13,7 @@ const labels = { unverified: 'Unverified', pending: 'Awaiting customer approval'
 type Status = {
   configured: boolean; available?: boolean; state?: keyof typeof labels; clientId?: string; customer?: WhmcsCustomer;
   challengeExpiresAt?: string;
+  recordScopes?: string[];
   verifiedAt?: string; expiresAt?: string; adminUrl?: string; canCreateTicket?: boolean;
   action?: { id: string; state: string; expires_at: string };
 };
@@ -22,6 +23,7 @@ export function WhmcsCustomerPanel({ conversationId }: { conversationId: string 
   const [status, setStatus] = useState<Status>();
   const [notice, setNotice] = useState('');
   const [ticketForm, setTicketForm] = useState(false);
+  const [scope, setScope] = useState('all');
   const [now, setNow] = useState(() => Date.now());
   const loadedGrant = useRef<string | null>(null);
   const endpoint = `/api/integrations/whmcs/conversations/${conversationId}`;
@@ -113,9 +115,20 @@ export function WhmcsCustomerPanel({ conversationId }: { conversationId: string 
         <dt>Time left</dt><dd>{duration}</dd>
       </dl>}
       <div className="flex flex-wrap gap-2">
-        {status.available && state !== 'pending' && <Button size="sm" variant="outline" disabled={busy} onClick={() => void perform({ action: 'verify' })}>
-          {verified ? 'Reverify' : 'Request verification'}
-        </Button>}
+        {status.available && state !== 'pending' && <>
+          <select aria-label="WHMCS records to request" className="rounded-md border bg-background px-2 py-1"
+            value={scope} disabled={busy} onChange={event => setScope(event.target.value)}>
+            <option value="all">All customer records</option>
+            <option value="account">Account only</option>
+            <option value="services">Services only</option>
+            <option value="domains">Domains only</option>
+            <option value="invoices">Invoices only</option>
+            <option value="tickets">Tickets only</option>
+          </select>
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => void perform({ action: 'verify', scope })}>
+            {verified ? 'Reverify' : 'Request verification'}
+          </Button>
+        </>}
         {verified && <>
           <Button size="sm" variant="outline" disabled={busy} onClick={() => void perform()}>{customer ? 'Refresh' : 'View records'}</Button>
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => void perform({ action: 'disconnect' })}>Disconnect</Button>
@@ -124,24 +137,24 @@ export function WhmcsCustomerPanel({ conversationId }: { conversationId: string 
       </div>
       {notice && <p className="text-muted-foreground" role="status">{notice}</p>}
       {customer && <>
-        <details className="rounded-md border p-2">
+        {status.recordScopes?.includes('services') && <details className="rounded-md border p-2">
           <summary className="cursor-pointer font-medium">Services ({customer.services.length})</summary>
           {serviceGroups.map(group => <Records key={group} title={group} rows={customer.services.filter(item => item.status === group)
             .map(item => `#${item.id} · ${[item.name,item.domain,item.renewal && 'Renews ' + item.renewal].filter(Boolean).join(' · ')}`)} />)}
           <Records title="Other" rows={customer.services.filter(item => !serviceGroups.includes(item.status)).map(item => `#${item.id} · ${item.name} · ${item.status}`)} />
-        </details>
-        <details className="rounded-md border p-2"><summary className="cursor-pointer font-medium">Domains ({customer.domains.length})</summary>
+        </details>}
+        {status.recordScopes?.includes('domains') && <details className="rounded-md border p-2"><summary className="cursor-pointer font-medium">Domains ({customer.domains.length})</summary>
           <Records rows={customer.domains.map(item => `#${item.id} · ${item.name} · ${item.status}${item.renewal ? ' · Expires ' + item.renewal : ''}`)} />
-        </details>
-        <details className="rounded-md border p-2"><summary className="cursor-pointer font-medium">Unpaid invoices ({customer.invoices.length})</summary>
+        </details>}
+        {status.recordScopes?.includes('invoices') && <details className="rounded-md border p-2"><summary className="cursor-pointer font-medium">Unpaid invoices ({customer.invoices.length})</summary>
           <Records rows={customer.invoices.map(item => {
             const overdue = item.status === 'Overdue' || (item.due && item.due < new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kathmandu' }));
             return `#${item.id} · ${item.total} ${item.currency} · ${overdue ? 'Overdue' : item.status}${item.due ? ' · Due ' + item.due : ''}`;
           })} />
-        </details>
-        <details className="rounded-md border p-2"><summary className="cursor-pointer font-medium">Support tickets ({customer.tickets.length})</summary>
+        </details>}
+        {status.recordScopes?.includes('tickets') && <details className="rounded-md border p-2"><summary className="cursor-pointer font-medium">Support tickets ({customer.tickets.length})</summary>
           <Records rows={customer.tickets.map(item => `#${item.number} · ${item.subject} · ${item.status}`)} />
-        </details>
+        </details>}
       </>}
       {verified && status.action?.state === 'draft' && Date.parse(status.action.expires_at) > Date.now() && (
         <div className="space-y-2 rounded-md border p-2">

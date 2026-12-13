@@ -4,9 +4,24 @@
 
 The CRM uses a signed addon transport, durable verification state, and an encrypted, conversation-bound grant. The installed addon handles one-click approval after client-area login and account selection. The migration retires the legacy callback and invalidates the previous CRM grants. Existing messages, customer records, AI configuration, audit records, and submitted ticket links remain in place.
 
-**Live addon access is disabled in this build.** The supplied brief defines the endpoint, route list, challenge request, scope names, and BS1 signing. The Secure Link Patch v3 guide confirms one-click approval and says the API is unchanged. Neither supplies the original addon response schemas. `installedWhmcsContract()` in [the adapter boundary](../src/lib/integrations/whmcs-addon-contract.ts) therefore returns no production codec. The separate `whmcs-addon.fixture.ts` codec and its `fixture_*` fields are synthetic and only imported by tests. Setting environment variables cannot activate it.
+The [production codec](../src/lib/integrations/whmcs-addon-codec.ts) follows the original `Bisup-Support-Verification-v1.0.0-RC` package's `docs/openapi.yaml`, `docs/client.mjs`, API router, and PHP implementations, including the `Whmcs.php` shipped in the Login Hotfix and the `Verification.php` shipped in Secure Link Patch v3. The production codec enables verification and customer reads for the workspace configured on the server. Ticket creation and replies stay disabled pending separate validation.
 
-Before enabling the integration, compare the original OpenAPI and reference client with the installed addon. Implement and test the verified codec for challenge creation and expiry, poll states, grant exchange and delegated identity, validation and revocation responses, record ownership, pagination path semantics, and ticket payloads and idempotency. Verify whether validation itself counts toward the 15-minute inactivity timeout before enabling automatic active-session checks in the inbox. Keep the ticket codec and ticket writes gated until separately authorized. Confirm server clock synchronization and the expected nonce and signature encodings. Commit the codec and run the full validation suite before a live smoke test.
+- The client unwraps `{ "ok": true, "data": ... }`. Challenge and grant expiry values are Unix seconds. A cancelled challenge ends polling and is shown as declined. The CRM verifies that an approval URL points to the configured WHMCS client area and names the same challenge.
+- The CRM encrypts the remote grant ID with the token. Session validation must match the stored grant, client and user. The CRM uses only the scopes that are still authorized. A known invalid grant or changed permissions ends access. An authentication or transport failure leaves the local grant intact and the request unavailable. A validation request alone does not refresh the addon's 15-minute idle timeout.
+- The addon checks record ownership against the grant's client in WHMCS before sending projected rows. The CRM checks the account response's client ID and requested detail IDs. List reads follow the same collection's signed `/page/{offset}` routes in 50-record increments, up to four pages per read. Ticket reads show summary fields and exclude reply content.
+- An account-specific question requests only the matching read scope. Staff can request an individual read scope for a delegated user, or all read scopes for a user eligible to approve them.
+
+On the WHMCS host, compare the installed API files with the reviewed release packages from the hosting account that owns the addon. Adjust the addon path if WHMCS uses a different document root.
+
+```bash
+cd "$HOME/public_html/modules/addons/bisup_support" && sha256sum --check <<'SUMS'
+213250c7c7fe42ae36bd20090b61c50b74082f754b73b324d624a379c568e556  api.php
+1f2b38b39ec2a9e3cd3c922fa4b38944302a2cd60465668c8e85a217d6d524ed  src/Api.php
+93080768c1d546cb8c3dfa1e1319452adc4ee38d478100fa11179d31e6c7c4fe  src/Core.php
+3a67b4c01fa4413d5ced6348ff799b9ae18d1e34318ea4c0f6e05b45c310b644  src/Whmcs.php
+dc69e83212df43308d51c1337aeda1df7cb1dabc0a0a62daa29e18598562b814  src/Verification.php
+SUMS
+```
 
 ## Server environment
 
@@ -26,7 +41,7 @@ The server sends requests to `/modules/addons/bisup_support/api.php` with the ex
 
 ## Worker
 
-The dedicated worker is `GET /api/integrations/whmcs/cron` with `x-cron-secret`. Schedule it once per minute under the application user; the lease permits overlapping scheduler invocations without duplicate exchanges. Challenge status reads back off for transients and rate limits, subject to the remote expiry and a maximum of 30 polls. The exchange POST and ambiguous channel sends are attempted once. A stale exchange requires a fresh approval link. An uncertain confirmation stays held, and staff can verify the account state in the inbox. The worker reports `enabled:false` until the live codec is available.
+The dedicated worker is `GET /api/integrations/whmcs/cron` with `x-cron-secret`. Schedule it once per minute under the application user. A lease prevents duplicate exchange during overlapping scheduler invocations. Challenge status reads back off for transients and rate limits, subject to the remote expiry and a maximum of 30 polls. The exchange POST and ambiguous channel sends are attempted once. A stale exchange requires a fresh approval link. An uncertain confirmation stays held, and staff can verify the account state in the inbox. The worker reports `enabled:true` when the addon environment is available for the configured workspace.
 
 Create the following wrapper as a protected executable owned by `wacrm`, for example at `/usr/local/libexec/bisup-whmcs-poll`. Replace the environment file path with the existing protected file that exports the application's `AUTOMATION_CRON_SECRET`. Use the existing secret. Cron does not need the addon file or grant tokens.
 
@@ -48,73 +63,40 @@ Add the following entry in the existing `wacrm` crontab with `sudo -u wacrm cron
 
 ## Manual VPS rollout
 
-Use an approved maintenance window, Node.js 22, and the existing database and PM2 configuration. The following commands are for the VPS operator. The feature-branch push does not run them.
+Run this rollout from the VPS with Node.js 22 and the existing `wacrm` and PM2 configuration. This release requires the already-applied `084_whmcs_addon_verification.sql` and adds no migration. Set `release` to the full reviewed codec commit SHA. The in-place build stops `bisup-chat` until the build and restart complete.
 
-1. Inspect the existing checkout. Review the proposed fast-forward and record the previous revision before changing it.
+```bash
+release='FULL_CODEC_COMMIT_SHA'
+sudo -u wacrm -H bash -lc '
+  set +x
+  set -eu
+  cd /var/www/wacrm
+  test -z "$(git status --porcelain)"
+  git rev-parse HEAD
+  git fetch origin refs/heads/feature/bisup-omnichannel-platform
+  git merge-base --is-ancestor "$1" FETCH_HEAD
+  git merge-base --is-ancestor HEAD "$1"
+  set -a
+  . /etc/bisup-support-whmcs.env
+  set +a
+  export BISUP_WHMCS_TICKET_WRITES=false
+  pm2 stop bisup-chat
+  git merge --ff-only "$1"
+  npm ci
+  npm run build
+  pm2 restart bisup-chat --update-env
+  pm2 status bisup-chat
+  git rev-parse HEAD
+' _ "$release"
 
-   ```bash
-   sudo -u wacrm -H git -C /var/www/wacrm status --short --branch
-   sudo -u wacrm -H git -C /var/www/wacrm rev-parse HEAD
-   sudo -u wacrm -H git -C /var/www/wacrm fetch origin refs/heads/feature/bisup-omnichannel-platform
-   sudo -u wacrm -H git -C /var/www/wacrm log -1 FETCH_HEAD
-   ```
+curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 2 \
+  --output /dev/null --write-out 'Local HTTP %{http_code}\n' http://127.0.0.1:3000/login
+curl --fail --silent --show-error --retry 10 --retry-delay 2 \
+  --output /dev/null --write-out 'Public HTTP %{http_code}\n' https://chat.bisup.com/login
+sudo -u wacrm -H /usr/local/libexec/bisup-whmcs-poll
+```
 
-2. Back up PostgreSQL before migration. Run from a shell authorized for Docker. Keep `umask 077` and the resulting directory private. Use the regular storage backup procedures in the [deployment guide](deployment-guide.md).
-
-   ```bash
-   umask 077
-   backup=$(mktemp -d /var/backups/bisup-whmcs-v3.XXXXXX)
-   docker exec -i supabase-db pg_dump -U postgres -d postgres --format=custom > "$backup/postgres.dump"
-   docker exec -i supabase-db pg_restore --list < "$backup/postgres.dump" > "$backup/postgres.contents"
-   test -s "$backup/postgres.contents"
-   sudo -u wacrm -H git -C /var/www/wacrm rev-parse HEAD > "$backup/previous-commit"
-   ```
-
-3. Use the existing `wacrm` environment and fast-forward the checkout. Stop the app for an in-place build. Source the existing, trusted addon file with automatic export enabled and shell tracing disabled. This updates the running PM2 process while preserving its existing configuration. Keep any pre-existing environment setup and paths used for the current app. Verify that `wacrm` has read access and other untrusted users cannot read the file. Keep secrets out of PM2 ecosystem files, diagnostic output, and process dumps.
-
-   ```bash
-   sudo -u wacrm -H bash -lc '
-     set -e
-     cd /var/www/wacrm
-     test -z "$(git status --porcelain)"
-     git merge --ff-only FETCH_HEAD
-     pm2 stop bisup-chat
-     set +x
-     set -a
-     . /etc/bisup-support-whmcs.env
-     set +a
-     export BISUP_WHMCS_TICKET_WRITES=false
-     npm ci
-     npm run build
-   '
-   ```
-
-4. Apply **`084_whmcs_addon_verification.sql`** using the existing Supabase migration registry. Use the existing direct database connection in `BISUP_DATABASE_URL` from the trusted migration shell. Check the migration list and dry run. For a database at 083, the only pending migration should be 084. Resolve an unexpected migration history before proceeding.
-
-   ```bash
-   cd /var/www/wacrm
-   supabase migration list --db-url "$BISUP_DATABASE_URL"
-   supabase db push --dry-run --db-url "$BISUP_DATABASE_URL"
-   supabase db push --db-url "$BISUP_DATABASE_URL"
-   ```
-
-5. Restart the existing process and check normal CRM health. Load the same protected file whenever the deployment or reboot process recreates the PM2 process environment.
-
-   ```bash
-   sudo -u wacrm -H bash -lc '
-     set -e
-     set +x
-     cd /var/www/wacrm
-     set -a
-     . /etc/bisup-support-whmcs.env
-     set +a
-     export BISUP_WHMCS_TICKET_WRITES=false
-     pm2 restart bisup-chat --update-env
-   '
-   curl --fail --silent --show-error --output /dev/null https://chat.bisup.com/login
-   ```
-
-Smoke checks for this build cover the login, inbox, messaging and worker authentication. Expect **Temporarily unavailable** in the WHMCS sidebar for the configured workspace until the compatible codec is deployed. After the codec is confirmed, use designated accounts to verify approval, decline, expiry, revoke, delegated scopes, separation between accounts and conversations, pending inquiry delivery, and restart recovery. Include a forwarded link, wrong selected client, and login recovery in staging. Keep ticket writes off throughout those checks.
+Use designated accounts to smoke-test the authenticated flow with fresh links. Cover approval, decline, expiry, revocation, delegated scopes, account and conversation isolation, every exposed read, pending inquiry delivery, and restart recovery. Include account selection, forwarded links and login recovery in staging. Keep ticket writes off throughout those checks.
 
 ## Rollback
 
@@ -124,4 +106,4 @@ Disable the WHMCS worker schedule. Restore the recorded application build throug
 
 Run the standard npm suite, lint, TypeScript and the production build. Run [the integration SQL](../supabase/tests/bisup_omnichannel.sql) on a disposable database after the full migration chain. The integration fixture rolls back its data. Real addon interoperability and real channel delivery require authenticated staging checks.
 
-Local release validation passed 2,036 automated tests. The disposable PostgreSQL run used PGlite with minimal Supabase auth and storage fixtures, applied all 82 migrations, and passed the integration SQL. A separate legacy grant seeded before migration 084 was revoked and retained in audit history. The production build used placeholder public Supabase settings.
+The disposable PostgreSQL harness uses PGlite with minimal Supabase auth and storage fixtures. It also checks that a legacy grant seeded before migration 084 is revoked and retained in audit history.

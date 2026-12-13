@@ -1,7 +1,7 @@
 import { ForbiddenError, UnauthorizedError, requireRole, toErrorResponse } from '@/lib/auth/account'
 import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit'
 import { supabaseAdmin } from '@/lib/ai/admin-client'
-import { cleanTicketDraft, getWhmcsConfig, getWhmcsCustomer, ticketWritesEnabled } from '@/lib/integrations/whmcs'
+import { accountScopes, cleanTicketDraft, getWhmcsConfig, getWhmcsCustomer, ticketWritesEnabled } from '@/lib/integrations/whmcs'
 import { disconnectVerification, issueVerification, uuid, verificationState } from '@/lib/integrations/whmcs-verification'
 import { confirmTicket, stageTicket } from '@/lib/integrations/whmcs-tickets'
 import { deliverSupportText } from '@/lib/ai/support-delivery'
@@ -55,6 +55,7 @@ async function handle(request: Request, { params }: Params, write: boolean) {
       const writes = ticketWritesEnabled(config)
       return respond({ configured: true, available: true, state, verifiedAt: current.grant.verified_at, expiresAt: current.grant.expires_at,
         customer, adminUrl, action: writes ? action : null, clientId: current.grant.client_id,
+        recordScopes: accountScopes.filter(scope => current.grant?.scopes.includes(scope)),
         canCreateTicket: writes && current.grant.scopes.includes('ticket.create') })
     }
 
@@ -76,12 +77,16 @@ async function handle(request: Request, { params }: Params, write: boolean) {
       receivedAt: recent.data!.created_at, reply, aiGenerated: false })
     const language = bisupLanguage(recent.data.content_text ?? '')
     if (body.action === 'verify') {
+      const scope = accountScopes.find(allowed => allowed === body.scope)
+      if (body.scope !== undefined && body.scope !== 'all' && !scope) {
+        return respond({ error: 'Invalid approval scope.' }, 400)
+      }
       const current = await verificationState(db, accountId, id)
       if ((current.state === 'unavailable' && !current.retryableChallenge) ||
           (current.grant && !await disconnectVerification(db, config, id))) {
         return respond({ error: 'Verification is temporarily unavailable.' }, 503)
       }
-      const result = await issueVerification(db, config, { conversationId: id, inboundAt: recent.data.created_at, language })
+      const result = await issueVerification(db, config, { conversationId: id, inboundAt: recent.data.created_at, language, scope })
       if (result === 'unavailable') return respond({ error: 'Verification is temporarily unavailable.' }, 503)
       return respond({ configured: true, available: true, state: 'pending', queued: true }, 202)
     }

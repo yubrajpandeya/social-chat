@@ -1,4 +1,4 @@
-import { getWhmcsAddonConfig, requestWhmcsAddon, WHMCS_SUPPORT_PATH } from './whmcs-addon-client'
+import { getWhmcsAddonConfig, requestWhmcsAddon, WhmcsAddonError, WHMCS_SUPPORT_PATH } from './whmcs-addon-client'
 import { installedWhmcsContract, type AddonIdentity, type OwnedRecord, type RecordKind, type WhmcsRecords } from './whmcs-addon-contract'
 
 const scopeMap = {
@@ -8,17 +8,19 @@ const scopeMap = {
 export type AccountScope = keyof typeof scopeMap
 export type WhmcsScope = AccountScope | 'ticket.create' | 'ticket.reply'
 export const addonReadScopes = Object.values(scopeMap)
+export const accountScopes = Object.keys(scopeMap) as AccountScope[]
+export const addonReadScope = (scope: AccountScope) => scopeMap[scope]
 export type WhmcsGrant = {
   id: string; account_id: string; channel_id: string; conversation_id: string
   client_id: string; addon_user_id: string; scopes: WhmcsScope[]
   verified_at: string; expires_at: string; revoked_at: string | null
-  token: string
+  token: string; addon_grant_id?: string
 }
 
 export function getWhmcsConfig(accountId: string) {
   const addon = getWhmcsAddonConfig(accountId)
   const contract = installedWhmcsContract()
-  if (!addon || !contract) return null
+  if (!addon) return null
   return { addon, contract, portal: new URL('../../../', addon.endpoint) }
 }
 
@@ -53,12 +55,21 @@ export type Validation = { state: 'valid'; scopes: WhmcsScope[]; expiresAt: stri
 
 export async function validateWhmcsGrant(config: WhmcsConfig, grant: WhmcsGrant): Promise<Validation> {
   if (!validLocalGrant(config, grant)) return { state: grant.revoked_at ? 'revoked' : 'expired' }
-  const raw = await requestWhmcsAddon(config.addon, { method: 'POST', logicalPath: WHMCS_SUPPORT_PATH + '/sessions/validate',
-    conversation: grant.conversation_id, grant: grant.token })
+  let raw: unknown
+  try {
+    raw = await grantRequest(config, grant, WHMCS_SUPPORT_PATH + '/sessions/validate', 'POST')
+  } catch (error) {
+    if (error instanceof WhmcsAddonError &&
+        ((error.status === 401 && error.code === 'invalid_grant') ||
+         (error.status === 403 && error.code === 'permissions_changed') ||
+         (error.status === 404 && error.code === 'not_found'))) return { state: 'revoked' }
+    throw error
+  }
   const session = config.contract.session(raw)
   if (session.state !== 'valid') return session
   const { identity } = session
-  if (identity.clientId !== grant.client_id || identity.userId !== grant.addon_user_id) return { state: 'revoked' }
+  if (identity.clientId !== grant.client_id || identity.userId !== grant.addon_user_id ||
+      (grant.addon_grant_id && identity.grantId !== grant.addon_grant_id)) return { state: 'revoked' }
   const expires = Math.min(Date.parse(identity.expiresAt), Date.parse(grant.expires_at))
   if (!(expires > Date.now())) return { state: 'expired' }
   return { state: 'valid', expiresAt: new Date(expires).toISOString(),
@@ -75,10 +86,6 @@ async function assertScope(config: WhmcsConfig, grant: WhmcsGrant, scope: WhmcsS
   if (validation.state !== 'valid' || !validation.scopes.includes(scope)) throw new Error('WHMCS permission is unavailable.')
 }
 
-function sameCollection(next: string, path: string) {
-  return next.startsWith(path + '?') && next.length <= 1000 && !/[\s#]/u.test(next)
-}
-
 async function readRecords<K extends RecordKind>(config: WhmcsConfig, grant: WhmcsGrant, kind: K, id?: string): Promise<WhmcsRecords[K][]> {
   await assertScope(config, grant, kind)
   if (id !== undefined && !whmcsId(id)) throw new Error('Invalid WHMCS record ID.')
@@ -91,16 +98,24 @@ async function readRecords<K extends RecordKind>(config: WhmcsConfig, grant: Whm
   for (let page = 0; path && page < 4; page++) {
     if (visited.has(path)) throw new Error('WHMCS returned a pagination loop.')
     visited.add(path)
+    let raw: unknown
+    try {
+      raw = await grantRequest(config, grant, path, 'GET')
+    } catch (error) {
+      if (id && kind !== 'account' && error instanceof WhmcsAddonError &&
+          error.status === 404 && error.code === 'not_found') return []
+      throw error
+    }
     const parsed: { items: OwnedRecord<WhmcsRecords[K]>[]; nextPath: string | null } =
-      config.contract.records(await grantRequest(config, grant, path, 'GET'), kind, single)
+      config.contract.records(raw, kind, single, page * 50)
     if (single && (parsed.items.length > 1 || parsed.nextPath)) throw new Error('Invalid WHMCS record response.')
     for (const { clientId, record } of parsed.items) {
-      if (clientId !== grant.client_id) continue
+      if (clientId !== null && clientId !== grant.client_id) continue
       if (id && record.id !== id) continue
       output.push(record)
     }
     path = parsed.nextPath
-    if (path && !sameCollection(path, collection)) throw new Error('Invalid WHMCS pagination path.')
+    if (path && path !== collection + '/page/' + ((page + 1) * 50)) throw new Error('Invalid WHMCS pagination path.')
   }
   return output
 }
