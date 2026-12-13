@@ -2,7 +2,7 @@
 
 The production layout uses the app checkout at `/var/www/wacrm`, self-hosted Supabase under `/opt/supabase/docker` and the PM2 process `bisup-chat`. Use Node 22.12 or later, PostgreSQL 15 or later, and the locked npm dependencies.
 
-For WHMCS migration 084, use the [Secure Verification v3 runbook](whmcs-secure-verification-v3.md) for the environment file, scheduler, compatibility gate, and rollout checks.
+For WHMCS migrations 084 and 085, use the [Secure Verification v3 runbook](whmcs-secure-verification-v3.md) for the environment file, scheduler, compatibility gate, and rollout checks.
 
 ## Staging
 

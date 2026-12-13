@@ -81,11 +81,17 @@ BEGIN
   UPDATE public.whmcs_addon_challenges SET external_id=repeat('a',64),state='pending',step='link',
     expires_at=clock_timestamp()+interval '5 minutes' WHERE id=addon_job;
   ASSERT NOT EXISTS (SELECT 1 FROM public.claim_whmcs_addon_work(b));
-  SELECT lease_id INTO STRICT addon_lease FROM public.claim_whmcs_addon_work(a) WHERE id=addon_job AND step='link_sending';
-  ASSERT NOT EXISTS (SELECT 1 FROM public.claim_whmcs_addon_work(a));
-  UPDATE public.whmcs_addon_challenges SET step='poll', lease_until=clock_timestamp()-interval '1 second' WHERE id=addon_job;
+  ASSERT NOT EXISTS (SELECT 1 FROM public.claim_whmcs_addon_work(b,addon_job));
+  ASSERT NOT EXISTS (SELECT 1 FROM public.claim_whmcs_addon_work(a,gen_random_uuid()));
+  SELECT lease_id INTO STRICT addon_lease FROM public.claim_whmcs_addon_work(a,addon_job) WHERE id=addon_job AND step='link_sending';
+  ASSERT NOT EXISTS (SELECT 1 FROM public.claim_whmcs_addon_work(a)), 'request and cron share the same send claim';
+  ASSERT NOT EXISTS (SELECT 1 FROM public.claim_whmcs_addon_work(a,addon_job));
+  UPDATE public.whmcs_addon_challenges SET lease_until=clock_timestamp()-interval '1 second' WHERE id=addon_job;
   SELECT lease_id INTO STRICT addon_lease FROM public.claim_whmcs_addon_work(a) WHERE id=addon_job AND step='poll';
+  ASSERT (SELECT link_delivery_issue='review' AND encrypted_approval_url IS NULL FROM public.whmcs_addon_challenges WHERE id=addon_job),
+    'an interrupted send continues to approval polling without replay';
   ASSERT NOT EXISTS (SELECT 1 FROM public.claim_whmcs_addon_work(a));
+  ASSERT NOT EXISTS (SELECT 1 FROM public.claim_whmcs_addon_work(a,addon_job)), 'the request can only claim a link';
   UPDATE public.whmcs_addon_challenges SET state='approved',step='exchange' WHERE id=addon_job;
   ASSERT NOT public.complete_whmcs_addon_exchange(addon_job,gen_random_uuid(),grant_id,'451','81',
     ARRAY['account','ticket.create'],now()+interval '2 hours','encrypted-test-fixture');
@@ -170,6 +176,9 @@ BEGIN
   SET LOCAL ROLE service_role;
   ASSERT NOT has_function_privilege('service_role','public.confirm_whmcs_challenge(uuid,text,text,text[],timestamptz)','EXECUTE');
   ASSERT NOT has_table_privilege('authenticated','public.whmcs_addon_challenges','SELECT');
+  ASSERT NOT has_function_privilege('anon','public.claim_whmcs_addon_work(uuid,uuid)','EXECUTE');
+  ASSERT NOT has_function_privilege('authenticated','public.claim_whmcs_addon_work(uuid,uuid)','EXECUTE');
+  ASSERT has_function_privilege('service_role','public.claim_whmcs_addon_work(uuid,uuid)','EXECUTE');
   ASSERT EXISTS (SELECT 1 FROM public.reserve_whmcs_addon_challenge(a,thread,'en',now(),NULL,NULL));
   ASSERT NOT public.enqueue_bisup_support(a,wa_thread,'wamid.fixture2');
   ASSERT public.bisup_support_report(a,now() - interval '1 day') #>> '{jobs,p95LatencyMs}' = '250';

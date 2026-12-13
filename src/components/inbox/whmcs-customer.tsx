@@ -13,13 +13,17 @@ const labels = { unverified: 'Unverified', pending: 'Awaiting customer approval'
 type Status = {
   configured: boolean; available?: boolean; state?: keyof typeof labels; clientId?: string; customer?: WhmcsCustomer;
   challengeExpiresAt?: string;
+  linkDelivery?: keyof typeof linkLabels; approvalProcessing?: boolean;
   recordScopes?: string[];
   verifiedAt?: string; expiresAt?: string; adminUrl?: string; canCreateTicket?: boolean;
   action?: { id: string; state: string; expires_at: string };
 };
+const linkLabels = { generating: 'Generating verification link', queued: 'Verification link ready', sending: 'Sending verification link',
+  sent: 'Awaiting customer approval', window_closed: 'Messaging window closed', review: 'Link delivery unconfirmed' };
 
 export function WhmcsCustomerPanel({ conversationId }: { conversationId: string }) {
   const [busy, setBusy] = useState(false);
+  const [requestingVerification, setRequestingVerification] = useState(false);
   const [status, setStatus] = useState<Status>();
   const [notice, setNotice] = useState('');
   const [ticketForm, setTicketForm] = useState(false);
@@ -28,23 +32,32 @@ export function WhmcsCustomerPanel({ conversationId }: { conversationId: string 
   const loadedGrant = useRef<string | null>(null);
   const endpoint = `/api/integrations/whmcs/conversations/${conversationId}`;
   const expiresAt = status?.expiresAt;
+  const pending = status?.state === 'pending';
   const load = useCallback(async (details = false, signal?: AbortSignal) => {
     const res = await fetch(endpoint + (details ? '?details' : ''), { cache: 'no-store', signal });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error ?? 'Could not load verification.');
+    if (signal?.aborted) return;
     setStatus(current => ({ ...data, customer: data.customer ??
       (data.state === 'verified' && data.verifiedAt === current?.verifiedAt && data.clientId === current?.clientId ? current?.customer : undefined) }));
   }, [endpoint]);
 
   useEffect(() => {
+    if (busy) return;
     const controller = new AbortController();
-    const refresh = () => void load(false, controller.signal).catch(() => {
-      if (!controller.signal.aborted) setStatus(current => current ? { configured: current.configured, state: 'unavailable' } : undefined);
-    });
-    refresh();
-    const interval = window.setInterval(refresh, 15_000);
-    return () => { controller.abort(); window.clearInterval(interval); };
-  }, [load]);
+    let timer: number | undefined;
+    const refresh = async () => {
+      try {
+        await load(false, controller.signal);
+      } catch {
+        if (!controller.signal.aborted) setStatus(current => current ? { configured: current.configured, state: 'unavailable' } : undefined);
+      } finally {
+        if (!controller.signal.aborted) timer = window.setTimeout(refresh, pending ? 5_000 : 15_000);
+      }
+    };
+    void refresh();
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [busy, load, pending]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1_000);
@@ -63,8 +76,9 @@ export function WhmcsCustomerPanel({ conversationId }: { conversationId: string 
     return () => controller.abort();
   }, [load, status?.state, status?.verifiedAt]);
 
-  async function perform(body?: object) {
+  async function perform(body?: { action: string; [key: string]: unknown }) {
     setBusy(true);
+    setRequestingVerification(body?.action === 'verify');
     setNotice('');
     try {
       if (!body) {
@@ -74,17 +88,20 @@ export function WhmcsCustomerPanel({ conversationId }: { conversationId: string 
       const res = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? 'WHMCS could not complete the request.');
+      if (body.action === 'verify') {
+        if (data.state !== 'verified') setStatus(data);
+        return;
+      }
       if (data.state === 'revoked') setStatus({ configured: true, state: 'revoked' });
       setNotice(data.deliveryNeedsReview ? `Ticket #${data.number} confirmed. Check delivery in the inbox.`
         : data.submitted ? (data.number ? `Ticket #${data.number} confirmed.` : 'Ticket confirmed.')
-        : data.queued ? 'The approval link is queued for this chat.'
         : data.sent ? 'Message sent through this conversation.' : 'Account disconnected.');
       setTicketForm(false);
-      await load();
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'WHMCS could not complete the request.');
     } finally {
       setBusy(false);
+      setRequestingVerification(false);
     }
   }
 
@@ -94,15 +111,20 @@ export function WhmcsCustomerPanel({ conversationId }: { conversationId: string 
   const duration = Math.floor(remaining / 60) + ':' + String(remaining % 60).padStart(2, '0');
   const state = deadline && remaining === 0 ? 'expired' : status.state;
   const verified = state === 'verified';
+  const deliveryLabel = (state === 'pending' || state === 'unavailable') && status.linkDelivery ? linkLabels[status.linkDelivery] : null;
+  const label = requestingVerification ? 'Requesting verification…' : status.approvalProcessing && state === 'pending'
+    ? 'Processing approval' : deliveryLabel ?? (state ? labels[state] : 'Unavailable');
   const customer = verified ? status.customer : undefined;
   const serviceGroups = ['Active', 'Suspended', 'Pending'];
   return (
     <section className="mt-4 space-y-3 rounded-md border p-3 text-xs" aria-label="WHMCS customer">
       <div className="flex items-center justify-between gap-2">
         <h3 className="flex items-center gap-2 font-medium"><Server className="size-3.5" aria-hidden="true" /> WHMCS</h3>
-        <span className="text-muted-foreground">{state ? labels[state] : 'Unavailable'}</span>
+        <span className="text-muted-foreground" role="status">{label}</span>
       </div>
       {state === 'pending' && <p className="text-muted-foreground">Approval expires in {duration}.</p>}
+      {state === 'pending' && status.linkDelivery === 'review' && <p className="text-muted-foreground">Check the conversation for the approval link. Verification will continue if the customer received it.</p>}
+      {state === 'unavailable' && status.linkDelivery === 'window_closed' && <p className="text-muted-foreground">Request verification again after the customer sends a new message.</p>}
       {state === 'unverified' && <p className="text-muted-foreground">Verify this chat to view customer records.</p>}
       {verified && <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 break-words">
         <dt>Client ID</dt><dd>#{status.clientId}</dd>

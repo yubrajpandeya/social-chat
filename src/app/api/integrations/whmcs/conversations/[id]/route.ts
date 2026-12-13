@@ -30,8 +30,8 @@ async function handle(request: Request, { params }: Params, write: boolean) {
     if (!conv?.channel_id) return respond({ error: 'Conversation not found.' }, 404)
     const db = supabaseAdmin()
     if (!write) {
-      const { state, grant, challengeExpiresAt } = await verificationState(db, accountId, id)
-      if (!grant) return respond({ configured: true, available: true, state, challengeExpiresAt })
+      const { state, grant, challengeExpiresAt, linkDelivery, approvalProcessing } = await verificationState(db, accountId, id)
+      if (!grant) return respond({ configured: true, available: true, state, challengeExpiresAt, linkDelivery, approvalProcessing })
       const details = new URL(request.url).searchParams.has('details')
       const customer = details ? await getWhmcsCustomer(config, grant) : undefined
       const current = await verificationState(db, accountId, id)
@@ -87,8 +87,10 @@ async function handle(request: Request, { params }: Params, write: boolean) {
         return respond({ error: 'Verification is temporarily unavailable.' }, 503)
       }
       const result = await issueVerification(db, config, { conversationId: id, inboundAt: recent.data.created_at, language, scope })
-      if (result === 'unavailable') return respond({ error: 'Verification is temporarily unavailable.' }, 503)
-      return respond({ configured: true, available: true, state: 'pending', queued: true }, 202)
+      if (result.state === 'unavailable' && !result.linkDelivery) {
+        return respond({ error: 'Verification is temporarily unavailable.' }, 503)
+      }
+      return respond({ configured: true, available: true, ...result }, result.state === 'pending' && result.linkDelivery !== 'sent' ? 202 : 200)
     }
     if (body.action === 'ticket-preview') {
       const draft = cleanTicketDraft(body.draft)

@@ -78,8 +78,7 @@ export async function bisupAccountReply(db: SupabaseClient, args: {
     const inquiry = intent === 'account' || intent === 'services' || intent === 'domains' ||
       intent === 'invoices' || intent === 'tickets' || intent === 'ticket.create' || intent === 'ticket.reply' ? intent : undefined
     const result = await issueVerification(db, config, { conversationId, inboundAt: receivedAt, language, inquiry, recordId: id })
-    // The worker owns delivery of the approval link to this conversation.
-    return { reply: result === 'unavailable' ? copy.unavailable : null }
+    return { reply: result.state === 'unavailable' && !result.linkDelivery ? copy.unavailable : null }
   }
   const grantId = grant.id
   const context = { db, accountId, conversationId, config, grant, language }

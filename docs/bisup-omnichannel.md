@@ -22,7 +22,7 @@ A handoff uses the general workspace roster in member order, with the configured
 
 ## WHMCS Secure Verification v3
 
-Bisup Chat creates a signed challenge through the installed addon and queues delivery of WHMCS's approval link to the original conversation. The customer logs in to the WHMCS client area, selects their account, and approves access for the chat. The server polls the addon, exchanges an approved challenge once, stores the encrypted grant, then queues confirmation and any supported pending inquiry. The inbox can read only the delegated scopes of the remotely validated account. [Secure Verification v3 contract and deployment](whmcs-secure-verification-v3.md)
+Bisup Chat creates a signed challenge through the installed addon, saves it, and immediately attempts to send the approval link in the original conversation. The customer logs in to the WHMCS client area, selects their account, and approves access for the chat. The server polls the addon, exchanges an approved challenge once, stores the encrypted grant, then queues confirmation and any supported pending inquiry. The inbox can read only the delegated scopes of the remotely validated account. [Secure Verification v3 contract and deployment](whmcs-secure-verification-v3.md)
 
 ### Supported customer commands
 

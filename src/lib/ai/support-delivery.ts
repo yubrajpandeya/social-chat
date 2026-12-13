@@ -7,6 +7,8 @@ import { engineSendText } from '@/lib/flows/meta-send'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { SupportChannel } from './support-profile'
 
+export class SupportMessagingWindowClosed extends Error {}
+
 export async function sendChannelReply(db: SupabaseClient, args: {
   accountId: string; channelId: string; conversationId: string; kind: SupportChannel
   recipient: string; receivedAt: string; reply: string; aiGenerated: boolean
@@ -26,7 +28,8 @@ export async function sendChannelReply(db: SupabaseClient, args: {
   if (!credentials) throw new Error('Channel credentials are unavailable')
   const token = decrypt(credentials.access_token)
   if (isSocialKind(kind)) {
-    if (!current.meta_page_id || !socialReplyWindowOpen(receivedAt)) throw new Error('Social messaging window is closed')
+    if (!current.meta_page_id) throw new Error('Meta Page is unavailable')
+    if (!socialReplyWindowOpen(receivedAt)) throw new SupportMessagingWindowClosed('Social messaging window is closed')
     const externalId = providerKey(kind, await sendSocialMessage({ pageId: current.meta_page_id, token, recipient, text }))
     if (!externalId) throw new Error('Missing social message ID')
     const { data, error } = await db.rpc('ingest_meta_messages', {
@@ -60,7 +63,7 @@ export async function deliverSupportText(db: SupabaseClient, args: {
     .eq('id', conversationId).eq('account_id', accountId).eq('channel_id', channelId).maybeSingle()
   if (!conv) throw new Error('Conversation is unavailable')
   if (channel.kind === 'whatsapp') {
-    if (!socialReplyWindowOpen(receivedAt)) throw new Error('WhatsApp messaging window is closed')
+    if (!socialReplyWindowOpen(receivedAt)) throw new SupportMessagingWindowClosed('WhatsApp messaging window is closed')
     await engineSendText({ accountId, conversationId, contactId: conv.contact_id, userId: conv.user_id, text: reply.slice(0, 4096), aiGenerated })
     return
   }

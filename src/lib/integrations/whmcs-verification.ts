@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { decrypt, encrypt } from '@/lib/whatsapp/encryption'
-import type { BisupLanguage } from '@/lib/ai/bisup-language'
+import { supportCopy, type BisupLanguage } from '@/lib/ai/bisup-language'
+import { deliverSupportText, SupportMessagingWindowClosed } from '@/lib/ai/support-delivery'
 import { requestWhmcsAddon, WHMCS_SUPPORT_PATH } from './whmcs-addon-client'
 import type { AddonGrant, AddonChallengeState } from './whmcs-addon-contract'
 import { accountScopes, addonReadScope, addonReadScopes, getWhmcsConfig, mapWhmcsScopes, revokeWhmcsGrant, ticketWritesEnabled,
@@ -12,8 +13,16 @@ export const uuid = (value: unknown): value is string =>
 
 export type PendingInquiry = AccountScope | 'ticket.create' | 'ticket.reply'
 type VerificationStatus = 'unverified' | 'pending' | 'verified' | 'expired' | 'declined' | 'revoked' | 'unavailable'
-type Status = { state: VerificationStatus; grant: WhmcsGrant | null; challengeExpiresAt?: string; retryableChallenge?: boolean }
+type LinkDelivery = 'generating' | 'queued' | 'sending' | 'sent' | 'window_closed' | 'review'
+type ChallengeStatus = { challengeExpiresAt?: string; linkDelivery?: LinkDelivery; approvalProcessing?: boolean }
+type Status = ChallengeStatus & { state: VerificationStatus; grant: WhmcsGrant | null; retryableChallenge?: boolean }
+type VerificationRequest = ChallengeStatus & { state: 'pending' | 'unavailable' | 'verified' }
 type StoredGrant = Omit<WhmcsGrant, 'token'> & { encrypted_grant: string | null }
+const activeLinkStages: Record<string, LinkDelivery | undefined> = {
+  create: 'generating', link: 'queued', link_sending: 'sending', poll: 'sent', exchange: 'sent',
+}
+type StoredChallenge = { state: string; expires_at: string; step: string;
+  link_delivery_issue: 'window_closed' | 'review' | null }
 
 export type VerificationJob = {
   id: string; account_id: string; channel_id: string; conversation_id: string; external_id: string | null
@@ -51,9 +60,56 @@ async function audit(db: SupabaseClient, accountId: string, event: string) {
   if (error) throw error
 }
 
+export async function claimWhmcsVerificationWork(db: SupabaseClient, config: WhmcsConfig, linkJobId?: string) {
+  const { data, error } = await db.rpc('claim_whmcs_addon_work', {
+    p_account: config.addon.workspace, ...(linkJobId ? { p_link_job: linkJobId } : {}),
+  })
+  if (error) throw error
+  const job = data?.[0] as VerificationJob | undefined
+  if (job && (job.account_id !== config.addon.workspace || (linkJobId && (job.id !== linkJobId || job.step !== 'link_sending')))) {
+    throw new Error('Invalid WHMCS job binding.')
+  }
+  return job
+}
+
+export async function updateWhmcsVerificationWork(db: SupabaseClient, job: VerificationJob, fields: Record<string, unknown>) {
+  const { data, error } = await db.from('whmcs_addon_challenges').update(fields)
+    .eq('id', job.id).eq('account_id', job.account_id).eq('lease_id', job.lease_id)
+    .select('id').maybeSingle()
+  if (error) throw error
+  return Boolean(data)
+}
+
+export async function deliverWhmcsVerificationLink(db: SupabaseClient, config: WhmcsConfig, job: VerificationJob): Promise<VerificationRequest> {
+  let linkDelivery: 'sent' | 'window_closed' | 'review' = 'sent'
+  try {
+    await deliverSupportText(db, { accountId: job.account_id, channelId: job.channel_id,
+      conversationId: job.conversation_id, receivedAt: job.inbound_at, aiGenerated: false, requireWholeText: true,
+      reply: supportCopy(job.language).verify + '\n' + approvalLink(config, job) })
+  } catch (error) {
+    linkDelivery = error instanceof SupportMessagingWindowClosed ? 'window_closed' : 'review'
+  }
+
+  const released = { encrypted_approval_url: null, lease_id: null, lease_until: null }
+  if (linkDelivery === 'window_closed') {
+    if (await updateWhmcsVerificationWork(db, job, { ...released, link_delivery_issue: linkDelivery,
+      state: 'failed', step: 'done', inquiry: null, record_id: null })) {
+      await audit(db, job.account_id, 'verification_link_window_closed')
+    }
+    return { state: 'unavailable', linkDelivery }
+  }
+
+  // A provider may accept a send even if its response or local persistence fails.
+  // Advance to polling so approval can still complete, with no automatic resend.
+  const saved = await updateWhmcsVerificationWork(db, job, { ...released, step: 'poll',
+    link_delivery_issue: linkDelivery === 'review' ? linkDelivery : null })
+  if (saved && linkDelivery === 'review') await audit(db, job.account_id, 'verification_link_delivery_held')
+  return { state: 'pending', linkDelivery: saved ? linkDelivery : 'review', challengeExpiresAt: job.expires_at }
+}
+
 export async function issueVerification(db: SupabaseClient, config: WhmcsConfig, args: {
   conversationId: string; inboundAt: string; language: BisupLanguage; inquiry?: PendingInquiry; recordId?: string; scope?: AccountScope
-}) {
+}): Promise<VerificationRequest> {
   const accountId = config.addon.workspace
   const { data, error } = await db.rpc('reserve_whmcs_addon_challenge', {
     p_account: accountId, p_conversation: args.conversationId, p_language: args.language,
@@ -61,39 +117,41 @@ export async function issueVerification(db: SupabaseClient, config: WhmcsConfig,
   })
   if (error) throw error
   const reservation = data?.[0] as { id: string; channel: string } | undefined
-  if (!reservation) {
-    const current = await verificationState(db, accountId, args.conversationId)
-    return current.state === 'pending' ? 'pending' : 'unavailable'
-  }
-  try {
-    const requested = accountScopes.find(scope => scope === (args.scope ?? args.inquiry))
-    const scopes: string[] = requested ? [addonReadScope(requested)] : [...addonReadScopes]
-    if (ticketWritesEnabled(config) && config.contract.ticket) {
-      scopes.push(config.contract.ticket.createScope, config.contract.ticket.replyScope)
+  if (reservation) {
+    try {
+      const requested = accountScopes.find(scope => scope === (args.scope ?? args.inquiry))
+      const scopes: string[] = requested ? [addonReadScope(requested)] : [...addonReadScopes]
+      if (ticketWritesEnabled(config) && config.contract.ticket) {
+        scopes.push(config.contract.ticket.createScope, config.contract.ticket.replyScope)
+      }
+      const response = await requestWhmcsAddon(config.addon, { method: 'POST', conversation: args.conversationId,
+        logicalPath: WHMCS_SUPPORT_PATH + '/challenges',
+        body: { channel: reservation.channel === 'website_chat' ? 'webchat' : reservation.channel, scopes } })
+      const challenge = config.contract.challenge(response)
+      const url = validatedApprovalUrl(config, challenge.approvalUrl, challenge.id)
+      const expires = Date.parse(challenge.expiresAt)
+      if (!/^[0-9a-f]{64}$/.test(challenge.id) || !(expires > Date.now())) throw new Error('Invalid WHMCS challenge.')
+      const { data: saved, error: saveError } = await db.from('whmcs_addon_challenges').update({
+        external_id: challenge.id, encrypted_approval_url: encrypt(JSON.stringify({ id: reservation.id, url })),
+        state: 'pending', step: 'link', expires_at: new Date(expires).toISOString(),
+      }).eq('id', reservation.id).eq('account_id', accountId).eq('conversation_id', args.conversationId)
+        .eq('step', 'create').select('id').maybeSingle()
+      if (saveError || !saved) throw new Error('WHMCS challenge could not be saved.')
+    } catch {
+      const { error: cleanupError } = await db.from('whmcs_addon_challenges')
+        .update({ state: 'failed', step: 'done', inquiry: null, record_id: null })
+        .eq('account_id', accountId).eq('id', reservation.id).eq('step', 'create')
+      if (cleanupError) throw cleanupError
+      await audit(db, accountId, 'verification_failed')
+      return { state: 'unavailable' }
     }
-    const response = await requestWhmcsAddon(config.addon, { method: 'POST', conversation: args.conversationId,
-      logicalPath: WHMCS_SUPPORT_PATH + '/challenges',
-      body: { channel: reservation.channel === 'website_chat' ? 'webchat' : reservation.channel, scopes } })
-    const challenge = config.contract.challenge(response)
-    const url = validatedApprovalUrl(config, challenge.approvalUrl, challenge.id)
-    const expires = Date.parse(challenge.expiresAt)
-    if (!/^[0-9a-f]{64}$/.test(challenge.id) || !(expires > Date.now())) throw new Error('Invalid WHMCS challenge.')
-    const { data: saved, error: saveError } = await db.from('whmcs_addon_challenges').update({
-      external_id: challenge.id, encrypted_approval_url: encrypt(JSON.stringify({ id: reservation.id, url })),
-      state: 'pending', step: 'link', expires_at: new Date(expires).toISOString(),
-    }).eq('id', reservation.id).eq('account_id', accountId).eq('conversation_id', args.conversationId)
-      .eq('step', 'create').select('id').maybeSingle()
-    if (saveError || !saved) throw new Error('WHMCS challenge could not be saved.')
-  } catch {
-    const { error: cleanupError } = await db.from('whmcs_addon_challenges')
-      .update({ state: 'failed', step: 'done', inquiry: null, record_id: null })
-      .eq('account_id', accountId).eq('id', reservation.id).eq('step', 'create')
-    if (cleanupError) throw cleanupError
-    await audit(db, accountId, 'verification_failed')
-    return 'unavailable'
+    await audit(db, accountId, 'verification_requested')
+    const job = await claimWhmcsVerificationWork(db, config, reservation.id)
+    if (job) return deliverWhmcsVerificationLink(db, config, job)
   }
-  await audit(db, accountId, 'verification_requested')
-  return 'started'
+
+  const { state, linkDelivery, challengeExpiresAt, approvalProcessing } = await verificationState(db, accountId, args.conversationId)
+  return { state: state === 'pending' || state === 'verified' ? state : 'unavailable', linkDelivery, challengeExpiresAt, approvalProcessing }
 }
 
 export async function verificationState(db: SupabaseClient, accountId: string, conversationId: string): Promise<Status> {
@@ -104,13 +162,15 @@ export async function verificationState(db: SupabaseClient, accountId: string, c
       .select('id,account_id,channel_id,conversation_id,client_id,addon_user_id,scopes,verified_at,expires_at,revoked_at,encrypted_grant')
       .eq('account_id', accountId).eq('conversation_id', conversationId)
       .not('addon_user_id', 'is', null).order('verified_at', { ascending: false }).limit(1).maybeSingle<StoredGrant>(),
-    db.from('whmcs_addon_challenges').select('state,expires_at')
-      .eq('account_id', accountId).eq('conversation_id', conversationId).order('created_at', { ascending: false }).limit(1).maybeSingle(),
+    db.from('whmcs_addon_challenges').select('state,step,expires_at,link_delivery_issue')
+      .eq('account_id', accountId).eq('conversation_id', conversationId).order('created_at', { ascending: false }).limit(1).maybeSingle<StoredChallenge>(),
   ])
   if (sessions.error || challenges.error) throw sessions.error ?? challenges.error
   const challenge = challenges.data
   if (challenge && ['creating','pending','approved'].includes(challenge.state) && Date.parse(challenge.expires_at) > Date.now()) {
-    return { state: 'pending', grant: null, challengeExpiresAt: challenge.expires_at }
+    const linkDelivery = challenge.link_delivery_issue ?? activeLinkStages[challenge.step]
+    return { state: 'pending', grant: null, challengeExpiresAt: challenge.expires_at, linkDelivery,
+      approvalProcessing: challenge.step === 'exchange' }
   }
   const stored = sessions.data
   if (stored && !stored.revoked_at) {
@@ -136,7 +196,7 @@ export async function verificationState(db: SupabaseClient, accountId: string, c
     case 'approved':
     case 'expired': return { state: 'expired', grant: null }
     case 'declined': return { state: 'declined', grant: null }
-    case 'failed': return { state: 'unavailable', grant: null, retryableChallenge: true }
+    case 'failed': return { state: 'unavailable', grant: null, retryableChallenge: true, linkDelivery: challenge.link_delivery_issue ?? undefined }
   }
   return { state: stored?.revoked_at || challenge?.state === 'revoked' ? 'revoked' : 'unverified', grant: null }
 }

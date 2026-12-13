@@ -41,7 +41,9 @@ The server sends requests to `/modules/addons/bisup_support/api.php` with the ex
 
 ## Worker
 
-The dedicated worker is `GET /api/integrations/whmcs/cron` with `x-cron-secret`. Schedule it once per minute under the application user. A lease prevents duplicate exchange during overlapping scheduler invocations. Challenge status reads back off for transients and rate limits, subject to the remote expiry and a maximum of 30 polls. The exchange POST and ambiguous channel sends are attempted once. A stale exchange requires a fresh approval link. An uncertain confirmation stays held, and staff can verify the account state in the inbox. The worker reports `enabled:true` when the addon environment is available for the configured workspace.
+The CRM saves each verification link in the database and attempts to send it immediately. The request and worker share an atomic claim. If the request stops before claiming the link, the worker can send it. If a send may have reached the channel, the worker continues checking for approval and holds the send for review. The sidebar shows whether the link was accepted by the channel, is still being sent, or has an uncertain outcome.
+
+The worker is `GET /api/integrations/whmcs/cron` with `x-cron-secret`. Run it every five seconds under the application user. A healthy pending challenge becomes eligible for its next check after ten seconds, and the open sidebar refreshes every five seconds while approval is pending. Transient failures and rate limits use bounded backoff with the addon's `Retry-After` and challenge expiry. A lease prevents duplicate exchanges. A stale exchange requires a fresh approval link. An uncertain confirmation stays held, and staff can verify the account state in the inbox. The endpoint reports `enabled:true` when the addon environment is available for the configured workspace.
 
 Create the following wrapper as a protected executable owned by `wacrm`, for example at `/usr/local/libexec/bisup-whmcs-poll`. Replace the environment file path with the existing protected file that exports the application's `AUTOMATION_CRON_SECRET`. Use the existing secret. Cron does not need the addon file or grant tokens.
 
@@ -55,18 +57,46 @@ printf 'header = "x-cron-secret: %s"\n' "$AUTOMATION_CRON_SECRET" |
     --output /dev/null http://127.0.0.1:3000/api/integrations/whmcs/cron
 ```
 
-Add the following entry in the existing `wacrm` crontab with `sudo -u wacrm crontab -e`. Keep the existing Meta, support, and automation schedules.
+Install the timer on the CRM VPS. It runs the existing protected wrapper and schedules the next check after the current call finishes.
 
-```cron
-* * * * * /usr/local/libexec/bisup-whmcs-poll
+```bash
+sudo tee /etc/systemd/system/bisup-whmcs-poll.service >/dev/null <<'UNIT'
+[Unit]
+Description=Process Bisup Chat WHMCS verification jobs
+
+[Service]
+Type=oneshot
+User=wacrm
+ExecStart=/usr/local/libexec/bisup-whmcs-poll
+TimeoutStartSec=75s
+UNIT
+
+sudo tee /etc/systemd/system/bisup-whmcs-poll.timer >/dev/null <<'UNIT'
+[Unit]
+Description=Check Bisup Chat WHMCS verification jobs
+
+[Timer]
+OnActiveSec=1s
+OnUnitInactiveSec=5s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
+UNIT
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now bisup-whmcs-poll.timer
+systemctl list-timers bisup-whmcs-poll.timer
 ```
+
+After confirming the timer runs successfully, remove the old once-per-minute WHMCS line using `sudo -u wacrm crontab -e`. Keep the Meta, support, and automation schedules.
 
 ## Manual VPS rollout
 
-Run this rollout from the VPS with Node.js 22 and the existing `wacrm` and PM2 configuration. This release requires the already-applied `084_whmcs_addon_verification.sql` and adds no migration. Set `release` to the full reviewed codec commit SHA. The in-place build stops `bisup-chat` until the build and restart complete.
+Run this rollout from the VPS with Node.js 22 and the existing `wacrm` and PM2 configuration. Back up the database and apply the additive `085_whmcs_verification_latency.sql` with the normal [migration procedure](deployment-guide.md) before restarting the application. It preserves existing challenge rows and the previous worker RPC. Set `release` to the full reviewed release commit SHA. The in-place build stops `bisup-chat` until the build and restart complete.
 
 ```bash
-release='FULL_CODEC_COMMIT_SHA'
+release='FULL_RELEASE_COMMIT_SHA'
 sudo -u wacrm -H bash -lc '
   set +x
   set -eu
@@ -96,11 +126,11 @@ curl --fail --silent --show-error --retry 10 --retry-delay 2 \
 sudo -u wacrm -H /usr/local/libexec/bisup-whmcs-poll
 ```
 
-Use designated accounts to smoke-test the authenticated flow with fresh links. Cover approval, decline, expiry, revocation, delegated scopes, account and conversation isolation, every exposed read, pending inquiry delivery, and restart recovery. Include account selection, forwarded links and login recovery in staging. Keep ticket writes off throughout those checks.
+Use designated accounts to smoke-test the authenticated flow with fresh links. Measure the time from clicking Request verification to the link appearing in the original channel, then from approval to the sidebar showing Verified. Confirm the link appears once when the worker runs during the request. Cover approval, decline, expiry, revocation, delegated scopes, account and conversation isolation, every exposed read, pending inquiry delivery, and restart recovery. Include account selection, forwarded links and login recovery in staging. Keep ticket writes off throughout those checks.
 
 ## Rollback
 
-Disable the WHMCS worker schedule. Restore the recorded application build through the existing release process if necessary. Keep migration 084 applied. If rolling back to callback-era code, set the legacy `WHMCS_API_IDENTIFIER`, `WHMCS_API_SECRET`, and `WHMCS_VERIFICATION_SIGNING_SECRET` to empty in the trusted PM2 restart environment, so the old integration stays disabled. The migration also removes the old callback RPC permissions. Preserve the original database backup and encryption key and reconcile uncertain writes through the addon staff tools.
+To restore the old schedule, run `sudo systemctl disable --now bisup-whmcs-poll.timer` and restore `* * * * * /usr/local/libexec/bisup-whmcs-poll` in the `wacrm` crontab. Restore the recorded application build through the existing release process if necessary. Keep migrations 084 and 085 applied. If rolling back to callback-era code, set the legacy `WHMCS_API_IDENTIFIER`, `WHMCS_API_SECRET`, and `WHMCS_VERIFICATION_SIGNING_SECRET` to empty in the trusted PM2 restart environment, so the old integration stays disabled. Migration 084 removes the old callback RPC permissions. Preserve the original database backup and encryption key and reconcile uncertain writes through the addon staff tools.
 
 ## Local checks
 
