@@ -95,6 +95,17 @@ BEGIN
     NOT EXISTS (SELECT 1 FROM public.messages WHERE conversation_id = conv AND message_id = 'messenger:mid-live'
       AND meta_deleted_at IS NOT NULL AND content_text IS NULL) THEN RAISE EXCEPTION 'A deleted message was restored'; END IF;
 
+  outbound := jsonb_build_object('id','messenger:mid-ai','direction','agent','sent_at',now()-interval '1 second',
+    'content','Support response','kind','text','reply_id','messenger:mid-a');
+  PERFORM public.ingest_meta_messages(page,'123456',jsonb_build_array(outbound),false);
+  PERFORM public.record_meta_message_event(page,'123456','r-ai','read','messenger:mid-ai',now(),NULL,NULL);
+  PERFORM public.ingest_meta_support_reply(account,page,conv,'123456','messenger:mid-ai','Support response',now(),true);
+  PERFORM public.ingest_meta_messages(page,'123456',jsonb_build_array(outbound),false);
+  PERFORM public.ingest_meta_support_reply(account,page,conv,'123456','messenger:mid-separate','Support response',now(),true);
+  ASSERT (SELECT count(*)=2 FROM public.messages WHERE conversation_id=conv AND content_text='Support response');
+  ASSERT (SELECT ai_generated AND sender_type='bot' AND status='read' AND reply_to_message_id IS NOT NULL
+    AND created_at=now()-interval '1 second' FROM public.messages WHERE conversation_id=conv AND message_id='messenger:mid-ai');
+
   UPDATE public.channels SET meta_paused_at = now() WHERE id = page;
   IF public.ingest_meta_messages(page,'123456',jsonb_build_array(inbound),false) IS NOT NULL THEN
     RAISE EXCEPTION 'A paused channel accepted a live message';

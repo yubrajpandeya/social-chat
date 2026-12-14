@@ -36,13 +36,14 @@ describe("newTempMessageId", () => {
 });
 
 describe("applyRealtimeInsert", () => {
-  it("replaces only the pending temp that matches the inserted row", () => {
+  it("preserves a local receipt until the send response supplies its canonical ID", () => {
     const prev = [
       msg("temp-1", { content_text: "hello", status: "sending" }),
       msg("temp-2", { content_text: "other", status: "sending" }),
     ];
     const next = applyRealtimeInsert(prev, msg("real-1", { content_text: "hello" }));
-    expect(ids(next)).toEqual(["temp-2", "real-1"]);
+    expect(ids(next)).toEqual(["temp-1", "temp-2", "real-1"]);
+    expect(ids(applyMessageUpdate(next, "temp-1", confirmedSendUpdate({ message_id: "real-1" })))).toEqual(["temp-2", "real-1"]);
   });
 
   it("keeps failed temp bubbles even when content matches", () => {
@@ -90,7 +91,9 @@ describe("applyMessageUpdate", () => {
   it("swaps a temp id for the confirmed row id", () => {
     const prev = [msg("temp-1", { status: "sending" })];
     const next = applyMessageUpdate(prev, "temp-1", { id: "real-1", status: "sent" });
-    expect(next).toEqual([msg("real-1", { content_text: "temp-1", status: "sent" })]);
+    expect(next).toEqual([msg("real-1", { content_text: "temp-1", status: "sent", pending_send_receipt: true })]);
+    const canonical = msg("real-1", { message_id: "messenger:42", status: "read", ai_generated: true });
+    expect(applyRealtimeInsert(next, canonical)).toEqual([canonical]);
   });
 
   it("drops the temp when realtime already delivered the confirmed row", () => {
@@ -122,10 +125,10 @@ describe("mergeFetchedPage", () => {
     ]);
   });
 
-  it("drops a pending temp once the fetched page contains its row", () => {
+  it("keeps unrelated sends with identical text when a fetched page overlaps", () => {
     const prev = [msg("temp-1", { content_text: "hi", status: "sent", created_at: at(5) })];
     const fetched = [msg("real-9", { content_text: "hi", created_at: at(5) })];
-    expect(ids(mergeFetchedPage(prev, fetched, "conv-1"))).toEqual(["real-9"]);
+    expect(ids(mergeFetchedPage(prev, fetched, "conv-1"))).toEqual(["real-9", "temp-1"]);
   });
 
   it("does not let an old identical message consume a new pending temp", () => {

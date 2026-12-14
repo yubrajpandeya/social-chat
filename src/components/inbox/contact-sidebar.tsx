@@ -40,11 +40,12 @@ import { RefreshMetaProfile } from "./refresh-meta-profile";
 import type { Conversation } from "@/types";
 
 interface ContactSidebarProps {
+  onInsertDraft?: (text: string) => void;
   contact: Contact | null;
   conversation?: Conversation | null;
 }
 
-export function ContactSidebar({ contact, conversation }: ContactSidebarProps) {
+export function ContactSidebar({ contact, conversation, onInsertDraft }: ContactSidebarProps) {
   const router = useRouter();
   const tSidebar = useTranslations("Inbox.sidebar");
   const dateLocale = getDateLocale(useLocale());
@@ -183,7 +184,7 @@ export function ContactSidebar({ contact, conversation }: ContactSidebarProps) {
 
   if (!contact) {
     return (
-      <div className="flex h-full w-70 items-center justify-center border-l border-border bg-card">
+      <div className="flex h-full w-full items-center justify-center border-l border-border bg-card">
         <p className="text-sm text-muted-foreground">{tThread("selectConversation")}</p>
       </div>
     );
@@ -195,8 +196,8 @@ export function ContactSidebar({ contact, conversation }: ContactSidebarProps) {
   const date = (value?: string | null) => value ? new Date(value).toLocaleDateString() : '—';
 
   return (
-    <div className="flex h-full w-70 flex-col border-l border-border bg-card">
-      <ScrollArea className="flex-1">
+    <div className="flex h-full min-h-0 w-full flex-col border-l border-border bg-card">
+      <ScrollArea className="min-h-0 flex-1">
         <div className="p-4">
           {/* Contact Info */}
           <div className="flex flex-col items-center text-center">
@@ -288,7 +289,7 @@ export function ContactSidebar({ contact, conversation }: ContactSidebarProps) {
           )}
 
           {/* Divider */}
-          {canManageContactTags && conversation && <WhmcsCustomerPanel key={conversation.id} conversationId={conversation.id} />}
+          {canManageContactTags && conversation && <WhmcsCustomerPanel key={conversation.id} conversationId={conversation.id} onInsertDraft={onInsertDraft} />}
           <div className="my-4 border-t border-border" />
 
           {/* Tags */}

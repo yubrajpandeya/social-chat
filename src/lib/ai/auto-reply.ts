@@ -11,6 +11,11 @@ import {
 import { sendTypingIndicator } from '@/lib/whatsapp/meta-api'
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit'
 import type { SupportChannel } from './support-profile'
+import { hostingToolsEnabled, runHostingTool } from './hosting-tools'
+import { bisupLanguage } from './bisup-language'
+import { verificationState } from '@/lib/integrations/whmcs-verification'
+import type { GenerateResult } from './types'
+import { supportPlainText } from './support-plain-text'
 
 interface DispatchArgs {
   /** Tenancy key — drives config, contact, and whatsapp_config lookups. */
@@ -138,8 +143,21 @@ export async function dispatchInboundToAiReply(
       await showTypingIndicator(db, accountId, inboundMessageId, conv.channel_id)
     }
 
-    const result = await generateSupportReply({ db, accountId, config, messages, mode: 'auto_reply' })
-    const { text, handoff, usage } = result
+    let local: Awaited<ReturnType<typeof runHostingTool>> = null
+    if (hostingToolsEnabled() && inboundMessageId && !await hasNewerInbound(db, conversationId, inboundMessageId)) {
+      const { data: inbound } = await db.from('messages').select('id,content_text,created_at').eq('conversation_id', conversationId)
+        .eq('message_id', inboundMessageId).eq('sender_type', 'customer').eq('is_historical', false).is('meta_deleted_at', null).maybeSingle()
+      if (inbound?.content_text) {
+        const language = bisupLanguage(inbound.content_text, config.supportProfile?.defaultLanguage ?? 'en')
+        local = await runHostingTool(db, config, { accountId, conversationId, messageId: inbound.id,
+          message: inbound.content_text, receivedAt: inbound.created_at, language })
+      }
+    }
+    if (local && !local.reply) return // The verification worker will resume the inquiry.
+    const result: GenerateResult = local?.reply ? { text: local.reply, handoff: false, usage: null }
+      : await generateSupportReply({ db, accountId, config, messages, mode: 'auto_reply' })
+    const { handoff, usage } = result
+    const text = local?.reply ?? supportPlainText(result.text)
 
     // Record token spend on the account's BYO key. Fire-and-forget so it
     // never adds latency to the customer-facing send: `logAiUsage`
@@ -201,6 +219,11 @@ export async function dispatchInboundToAiReply(
       return
     }
     if (claimed !== true) return
+
+    if (local?.grantId) {
+      const { grant } = await verificationState(db, accountId, conversationId)
+      if (grant?.id !== local.grantId) return
+    }
 
     await sendReply(text)
   } catch (err) {

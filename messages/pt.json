@@ -333,6 +333,7 @@
   "Inbox": {
     "page": {
       "channelsNotConnected": "Conecte um canal de mensagens para começar a receber conversas.",
+      "customerInformation": "Informações do cliente",
       "whatsappNotConnected": "O WhatsApp® não está conectado. Vá em Configurações para conectar sua conta.",
       "openConversationFailed": "Não foi possível abrir a conversa. Atualize a caixa de entrada e tente novamente."
     },

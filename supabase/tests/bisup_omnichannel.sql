@@ -20,6 +20,7 @@ DECLARE
   grant_id uuid := gen_random_uuid();
   addon_job uuid;
   addon_lease uuid;
+  manual_send uuid := gen_random_uuid();
   action_id uuid;
   wa_job uuid;
   inbound uuid;
@@ -106,6 +107,16 @@ BEGIN
   UPDATE public.whmcs_addon_challenges SET lease_until=clock_timestamp()-interval '1 second' WHERE id=addon_job;
   ASSERT NOT EXISTS (SELECT 1 FROM public.claim_whmcs_addon_work(a)), 'a stranded send is never replayed';
   ASSERT (SELECT state='verified' AND step='done' AND inquiry IS NULL FROM public.whmcs_addon_challenges WHERE id=addon_job);
+  SELECT id INTO STRICT addon_job FROM public.reserve_whmcs_addon_challenge(a,thread,'en',now(),NULL,NULL);
+  UPDATE public.whmcs_addon_challenges SET state='pending',step='poll',manual_link=true,
+    encrypted_approval_url='test-retained-link',external_id=repeat('b',64) WHERE id=addon_job;
+  ASSERT NOT EXISTS (SELECT 1 FROM public.claim_manual_whmcs_link(b,thread,addon_job,manual_send,now()));
+  SELECT lease_id INTO STRICT addon_lease FROM public.claim_manual_whmcs_link(a,thread,addon_job,manual_send,now());
+  ASSERT NOT public.cancel_pending_whmcs_link(a,thread,addon_job);
+  UPDATE public.whmcs_addon_challenges SET step='poll',lease_id=NULL,lease_until=NULL WHERE id=addon_job AND lease_id=addon_lease;
+  ASSERT NOT EXISTS (SELECT 1 FROM public.claim_manual_whmcs_link(a,thread,addon_job,manual_send,now())), 'repeated send request cannot claim again';
+  ASSERT public.cancel_pending_whmcs_link(a,thread,addon_job);
+  ASSERT NOT EXISTS (SELECT 1 FROM public.claim_whmcs_addon_work(a)), 'cancelled challenge cannot be exchanged';
   action_id := public.stage_whmcs_ticket(a,thread,grant_id,'ticket.create','{"subject":"Fixture"}');
   ASSERT action_id IS NOT NULL;
   ASSERT public.stage_whmcs_ticket(a,other_thread,grant_id,'ticket.create','{}') IS NULL;

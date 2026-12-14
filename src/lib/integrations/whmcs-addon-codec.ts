@@ -1,5 +1,6 @@
 import { WHMCS_SUPPORT_PATH } from './whmcs-addon-client'
 import type { AddonIdentity, OwnedRecord, RecordKind, WhmcsAddonContract, WhmcsRecords } from './whmcs-addon-contract'
+import { extraGatewayReadScopes } from './whmcs-gateway-scopes'
 
 // Verified against the RC Api.php and Whmcs.php (also shipped in the
 // Login Hotfix for reads) and Secure Link v3 Verification.php.
@@ -7,7 +8,7 @@ type WireObject = Record<string, unknown>
 const invalid = (): never => { throw new Error('Invalid WHMCS addon response.') }
 const hexId = /^[a-f0-9]{64}$/
 const scopes = new Set(['account:read', 'services:read', 'domains:read', 'invoices:read',
-  'tickets:read', 'tickets:create', 'tickets:reply'])
+  'tickets:read', 'tickets:create', 'tickets:reply', ...extraGatewayReadScopes])
 
 function object(value: unknown): WireObject {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return invalid()

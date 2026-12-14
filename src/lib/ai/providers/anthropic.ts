@@ -15,7 +15,7 @@ const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages'
 const ANTHROPIC_VERSION = '2023-06-01'
 
 interface AnthropicResponse {
-  content?: { type?: string; text?: string }[]
+  content?: { type?: string; text?: string; name?: string; input?: Record<string, unknown> }[]
   usage?: { input_tokens?: number; output_tokens?: number }
 }
 
@@ -43,7 +43,7 @@ function normalizeForAnthropic(messages: ChatMessage[]): ChatMessage[] {
  * in `generateReply`).
  */
 export async function generateAnthropic(args: ProviderArgs): Promise<ProviderResult> {
-  const { apiKey, model, systemPrompt, messages, timeoutMs } = args
+  const { apiKey, model, systemPrompt, messages, timeoutMs, proposalTool } = args
 
   let res: Response
   try {
@@ -59,6 +59,7 @@ export async function generateAnthropic(args: ProviderArgs): Promise<ProviderRes
         system: systemPrompt,
         max_tokens: MAX_OUTPUT_TOKENS,
         messages: normalizeForAnthropic(messages),
+        ...(proposalTool ? { tools: [{ name: proposalTool.name, description: proposalTool.description, input_schema: proposalTool.parameters }] } : {}),
       }),
       signal: AbortSignal.timeout(timeoutMs),
     })
@@ -71,7 +72,9 @@ export async function generateAnthropic(args: ProviderArgs): Promise<ProviderRes
   }
 
   const data = (await res.json().catch(() => null)) as AnthropicResponse | null
-  const text = data?.content
+  const calls = proposalTool ? data?.content?.filter(block => block.type === 'tool_use') : undefined
+  const proposed = calls?.length === 1 && calls[0].name === proposalTool?.name && calls[0].input ? JSON.stringify(calls[0].input) : undefined
+  const text = proposed ?? data?.content
     ?.filter((b) => b.type === 'text' && typeof b.text === 'string')
     .map((b) => b.text)
     .join('')

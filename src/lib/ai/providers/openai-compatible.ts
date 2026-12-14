@@ -8,6 +8,7 @@ import {
 import {
   mergeConsecutive,
   normalizeUsage,
+  openAiToolArguments,
   providerHttpError,
   toNetworkError,
   type ProviderArgs,
@@ -102,7 +103,7 @@ export function normalizeOpenAiCompatibleBaseUrl(baseUrl: string): string {
 interface OpenAiCompatibleResponse {
   choices?: {
     finish_reason?: unknown
-    message?: { content?: unknown; reasoning?: unknown; reasoning_content?: unknown }
+    message?: { content?: unknown; reasoning?: unknown; reasoning_content?: unknown; tool_calls?: unknown }
   }[]
   usage?: {
     prompt_tokens?: number
@@ -137,7 +138,7 @@ function combineUsage(first: AiUsage | null, second: AiUsage | null): AiUsage | 
 export async function generateOpenAiCompatible(
   args: ProviderArgs,
 ): Promise<ProviderResult> {
-  const { apiKey, model, systemPrompt, messages, timeoutMs, baseUrl } = args
+  const { apiKey, model, systemPrompt, messages, timeoutMs, baseUrl, proposalTool } = args
   const endpoint = normalizeOpenAiCompatibleBaseUrl(baseUrl ?? '')
   const isSipaluOne = endpoint === SIPALU_ONE_CHAT_ENDPOINT || model === SIPALU_ONE_MODEL
   const maxTokens = isSipaluOne ? SIPALU_ONE_MAX_OUTPUT_TOKENS : MAX_OUTPUT_TOKENS
@@ -176,6 +177,7 @@ export async function generateOpenAiCompatible(
           messages: [{ role: 'system', content: prompt }, ...history],
           stream: false,
           max_tokens: maxTokens,
+          ...(proposalTool ? { tools: [{ type: 'function', function: proposalTool }] } : {}),
           ...(isSipaluOne ? { chat_template_kwargs: { enable_thinking: false } } : {}),
         }),
         signal,
@@ -193,7 +195,8 @@ export async function generateOpenAiCompatible(
     if (signal.aborted) throw toNetworkError(signal.reason)
 
     const choice = data?.choices?.[0]
-    const content = typeof choice?.message?.content === 'string' ? choice.message.content : ''
+    const content = openAiToolArguments(choice?.message?.tool_calls, proposalTool?.name) ??
+      (typeof choice?.message?.content === 'string' ? choice.message.content : '')
     const usage = normalizeUsage({
       prompt: data?.usage?.prompt_tokens,
       completion: data?.usage?.completion_tokens,

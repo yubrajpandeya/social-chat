@@ -254,6 +254,8 @@ export type ContentType =
 export type MessageStatus = 'sending' | 'sent' | 'delivered' | 'read' | 'failed';
 
 export interface Message {
+  /** Client-only state until the persisted row arrives after a send response. */
+  pending_send_receipt?: boolean;
   meta_deleted_at?: string | null;
   meta_changed_at?: string | null;
   meta_attachments?: { kind: 'image' | 'video' | 'audio' | 'document'; label?: string; url?: string | null; link?: string; unavailable?: boolean }[];

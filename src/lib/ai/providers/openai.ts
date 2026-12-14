@@ -3,6 +3,7 @@ import { MAX_OUTPUT_TOKENS } from '../defaults'
 import {
   mergeConsecutive,
   normalizeUsage,
+  openAiToolArguments,
   providerHttpError,
   toNetworkError,
   type ProviderArgs,
@@ -14,7 +15,7 @@ const t = getT('LibErrors')
 const OPENAI_URL = 'https://api.openai.com/v1/chat/completions'
 
 interface OpenAiResponse {
-  choices?: { message?: { content?: string } }[]
+  choices?: { message?: { content?: string; tool_calls?: unknown } }[]
   usage?: {
     prompt_tokens?: number
     completion_tokens?: number
@@ -28,7 +29,7 @@ interface OpenAiResponse {
  * in `generateReply`).
  */
 export async function generateOpenAi(args: ProviderArgs): Promise<ProviderResult> {
-  const { apiKey, model, systemPrompt, messages, timeoutMs } = args
+  const { apiKey, model, systemPrompt, messages, timeoutMs, proposalTool } = args
 
   let res: Response
   try {
@@ -45,6 +46,7 @@ export async function generateOpenAi(args: ProviderArgs): Promise<ProviderResult
           ...mergeConsecutive(messages),
         ],
         max_completion_tokens: MAX_OUTPUT_TOKENS,
+        ...(proposalTool ? { tools: [{ type: 'function', function: proposalTool }], parallel_tool_calls: false } : {}),
       }),
       signal: AbortSignal.timeout(timeoutMs),
     })
@@ -57,7 +59,8 @@ export async function generateOpenAi(args: ProviderArgs): Promise<ProviderResult
   }
 
   const data = (await res.json().catch(() => null)) as OpenAiResponse | null
-  const text = data?.choices?.[0]?.message?.content
+  const message = data?.choices?.[0]?.message
+  const text = openAiToolArguments(message?.tool_calls, proposalTool?.name) ?? message?.content
   if (!text || typeof text !== 'string' || !text.trim()) {
     throw new AiError(t('ai.emptyResponse', { provider: 'OpenAI' }), {
       code: 'empty_response',

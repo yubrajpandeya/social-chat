@@ -1,5 +1,6 @@
 import { getWhmcsAddonConfig, requestWhmcsAddon, WhmcsAddonError, WHMCS_SUPPORT_PATH } from './whmcs-addon-client'
 import { installedWhmcsContract, type AddonIdentity, type OwnedRecord, type RecordKind, type WhmcsRecords } from './whmcs-addon-contract'
+import { extraGatewayReadScopes } from './whmcs-gateway-scopes'
 
 const scopeMap = {
   account: 'account:read', services: 'services:read', domains: 'domains:read',
@@ -51,7 +52,7 @@ function validLocalGrant(config: WhmcsConfig, grant: WhmcsGrant) {
     Date.parse(grant.expires_at) > Date.now() && whmcsId(grant.client_id) && whmcsId(grant.addon_user_id)
 }
 
-export type Validation = { state: 'valid'; scopes: WhmcsScope[]; expiresAt: string } | { state: 'expired' | 'revoked' }
+export type Validation = { state: 'valid'; scopes: WhmcsScope[]; expiresAt: string; gatewayScopes?: string[] } | { state: 'expired' | 'revoked' }
 
 export async function validateWhmcsGrant(config: WhmcsConfig, grant: WhmcsGrant): Promise<Validation> {
   if (!validLocalGrant(config, grant)) return { state: grant.revoked_at ? 'revoked' : 'expired' }
@@ -72,7 +73,9 @@ export async function validateWhmcsGrant(config: WhmcsConfig, grant: WhmcsGrant)
       (grant.addon_grant_id && identity.grantId !== grant.addon_grant_id)) return { state: 'revoked' }
   const expires = Math.min(Date.parse(identity.expiresAt), Date.parse(grant.expires_at))
   if (!(expires > Date.now())) return { state: 'expired' }
+  const gatewayScopes = identity.scopes.filter(scope => extraGatewayReadScopes.includes(scope))
   return { state: 'valid', expiresAt: new Date(expires).toISOString(),
+    ...(gatewayScopes.length ? { gatewayScopes } : {}),
     scopes: mapWhmcsScopes(config, identity.scopes).filter(scope => grant.scopes.includes(scope)) }
 }
 

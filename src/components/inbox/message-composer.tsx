@@ -125,6 +125,8 @@ interface MessageComposerProps {
   onOpenTemplates: () => void;
   replyTo?: ReplyDraft | null;
   onClearReply?: () => void;
+  insertedDraft?: { conversationId: string; text: string };
+  onDraftInserted?: () => void;
 }
 
 function formatDuration(seconds: number): string {
@@ -151,6 +153,8 @@ export function MessageComposer({
   onOpenTemplates,
   replyTo,
   onClearReply,
+  insertedDraft,
+  onDraftInserted,
 }: MessageComposerProps) {
   const t = useTranslations("Inbox.composer");
   const tGate = useTranslations("GatedButton");
@@ -161,6 +165,16 @@ export function MessageComposer({
   const [drafting, setDrafting] = useState(false);
   const [draftDisabledAccount, setDraftDisabledAccount] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (!insertedDraft || insertedDraft.conversationId !== conversationId || sessionExpired) return;
+    const frame = requestAnimationFrame(() => {
+      setText(previous => [previous.trimEnd(), insertedDraft.text].filter(Boolean).join('\n'));
+      textareaRef.current?.focus();
+      onDraftInserted?.();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [conversationId, insertedDraft, onDraftInserted, sessionExpired]);
 
   useEffect(() => {
     if (!accountId) return;

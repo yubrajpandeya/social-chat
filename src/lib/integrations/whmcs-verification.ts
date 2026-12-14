@@ -5,6 +5,7 @@ import { supportCopy, type BisupLanguage } from '@/lib/ai/bisup-language'
 import { deliverSupportText, SupportMessagingWindowClosed } from '@/lib/ai/support-delivery'
 import { requestWhmcsAddon, WHMCS_SUPPORT_PATH } from './whmcs-addon-client'
 import type { AddonGrant, AddonChallengeState } from './whmcs-addon-contract'
+import { discoverGatewayReadScopes } from './whmcs-gateway'
 import { accountScopes, addonReadScope, addonReadScopes, getWhmcsConfig, mapWhmcsScopes, revokeWhmcsGrant, ticketWritesEnabled,
   validateAddonIdentity, validateWhmcsGrant, whmcsId, type AccountScope, type WhmcsConfig, type WhmcsGrant } from './whmcs'
 
@@ -13,15 +14,16 @@ export const uuid = (value: unknown): value is string =>
 
 export type PendingInquiry = AccountScope | 'ticket.create' | 'ticket.reply'
 type VerificationStatus = 'unverified' | 'pending' | 'verified' | 'expired' | 'declined' | 'revoked' | 'unavailable'
-type LinkDelivery = 'generating' | 'queued' | 'sending' | 'sent' | 'window_closed' | 'review'
-type ChallengeStatus = { challengeExpiresAt?: string; linkDelivery?: LinkDelivery; approvalProcessing?: boolean }
+type LinkDelivery = 'generating' | 'queued' | 'ready' | 'sending' | 'sent' | 'window_closed' | 'review'
+type ChallengeStatus = { challengeExpiresAt?: string; challengeId?: string; linkAvailable?: boolean; linkDelivery?: LinkDelivery; approvalProcessing?: boolean }
 type Status = ChallengeStatus & { state: VerificationStatus; grant: WhmcsGrant | null; retryableChallenge?: boolean }
 type VerificationRequest = ChallengeStatus & { state: 'pending' | 'unavailable' | 'verified' }
 type StoredGrant = Omit<WhmcsGrant, 'token'> & { encrypted_grant: string | null }
 const activeLinkStages: Record<string, LinkDelivery | undefined> = {
   create: 'generating', link: 'queued', link_sending: 'sending', poll: 'sent', exchange: 'sent',
 }
-type StoredChallenge = { state: string; expires_at: string; step: string;
+type StoredChallenge = { id: string; state: string; expires_at: string; step: string;
+  encrypted_approval_url: string | null; manual_link: boolean; link_sent_at: string | null;
   link_delivery_issue: 'window_closed' | 'review' | null }
 
 export type VerificationJob = {
@@ -29,6 +31,7 @@ export type VerificationJob = {
   encrypted_approval_url: string | null; state: string; step: 'link_sending' | 'poll' | 'notify_sending' | 'exchange'
   language: BisupLanguage; inbound_at: string; inquiry: PendingInquiry | null; record_id: string | null
   verified_session_id: string | null; expires_at: string; lease_id: string; poll_attempts: number
+  manual_link?: boolean;
 }
 
 function identityKey(grant: Omit<WhmcsGrant, 'token' | 'addon_grant_id' | 'scopes' | 'verified_at' | 'expires_at' | 'revoked_at'>) {
@@ -90,10 +93,14 @@ export async function deliverWhmcsVerificationLink(db: SupabaseClient, config: W
     linkDelivery = error instanceof SupportMessagingWindowClosed ? 'window_closed' : 'review'
   }
 
-  const released = { encrypted_approval_url: null, lease_id: null, lease_until: null }
+  const released = { lease_id: null, lease_until: null }
   if (linkDelivery === 'window_closed') {
+    if (job.manual_link) {
+      await updateWhmcsVerificationWork(db, job, { ...released, step: 'poll', link_delivery_issue: linkDelivery })
+      return { state: 'pending', linkDelivery, challengeId: job.id, linkAvailable: true, challengeExpiresAt: job.expires_at }
+    }
     if (await updateWhmcsVerificationWork(db, job, { ...released, link_delivery_issue: linkDelivery,
-      state: 'failed', step: 'done', inquiry: null, record_id: null })) {
+      state: 'failed', step: 'done', encrypted_approval_url: null, inquiry: null, record_id: null })) {
       await audit(db, job.account_id, 'verification_link_window_closed')
     }
     return { state: 'unavailable', linkDelivery }
@@ -102,13 +109,15 @@ export async function deliverWhmcsVerificationLink(db: SupabaseClient, config: W
   // A provider may accept a send even if its response or local persistence fails.
   // Advance to polling so approval can still complete, with no automatic resend.
   const saved = await updateWhmcsVerificationWork(db, job, { ...released, step: 'poll',
+    ...(linkDelivery === 'sent' ? { link_sent_at: new Date().toISOString() } : {}),
     link_delivery_issue: linkDelivery === 'review' ? linkDelivery : null })
   if (saved && linkDelivery === 'review') await audit(db, job.account_id, 'verification_link_delivery_held')
-  return { state: 'pending', linkDelivery: saved ? linkDelivery : 'review', challengeExpiresAt: job.expires_at }
+  return { state: 'pending', linkDelivery: saved ? linkDelivery : 'review', challengeId: job.id, linkAvailable: saved,
+    challengeExpiresAt: job.expires_at }
 }
 
 export async function issueVerification(db: SupabaseClient, config: WhmcsConfig, args: {
-  conversationId: string; inboundAt: string; language: BisupLanguage; inquiry?: PendingInquiry; recordId?: string; scope?: AccountScope
+  conversationId: string; inboundAt: string; language: BisupLanguage; inquiry?: PendingInquiry; recordId?: string; scope?: AccountScope; manual?: boolean
 }): Promise<VerificationRequest> {
   const accountId = config.addon.workspace
   const { data, error } = await db.rpc('reserve_whmcs_addon_challenge', {
@@ -121,6 +130,7 @@ export async function issueVerification(db: SupabaseClient, config: WhmcsConfig,
     try {
       const requested = accountScopes.find(scope => scope === (args.scope ?? args.inquiry))
       const scopes: string[] = requested ? [addonReadScope(requested)] : [...addonReadScopes]
+      scopes.push(...await discoverGatewayReadScopes(config, args.conversationId, requested))
       if (ticketWritesEnabled(config) && config.contract.ticket) {
         scopes.push(config.contract.ticket.createScope, config.contract.ticket.replyScope)
       }
@@ -133,7 +143,7 @@ export async function issueVerification(db: SupabaseClient, config: WhmcsConfig,
       if (!/^[0-9a-f]{64}$/.test(challenge.id) || !(expires > Date.now())) throw new Error('Invalid WHMCS challenge.')
       const { data: saved, error: saveError } = await db.from('whmcs_addon_challenges').update({
         external_id: challenge.id, encrypted_approval_url: encrypt(JSON.stringify({ id: reservation.id, url })),
-        state: 'pending', step: 'link', expires_at: new Date(expires).toISOString(),
+        state: 'pending', step: args.manual ? 'poll' : 'link', manual_link: args.manual ?? false, expires_at: new Date(expires).toISOString(),
       }).eq('id', reservation.id).eq('account_id', accountId).eq('conversation_id', args.conversationId)
         .eq('step', 'create').select('id').maybeSingle()
       if (saveError || !saved) throw new Error('WHMCS challenge could not be saved.')
@@ -150,8 +160,18 @@ export async function issueVerification(db: SupabaseClient, config: WhmcsConfig,
     if (job) return deliverWhmcsVerificationLink(db, config, job)
   }
 
-  const { state, linkDelivery, challengeExpiresAt, approvalProcessing } = await verificationState(db, accountId, args.conversationId)
-  return { state: state === 'pending' || state === 'verified' ? state : 'unavailable', linkDelivery, challengeExpiresAt, approvalProcessing }
+  const { state, challengeId, challengeExpiresAt, linkAvailable, linkDelivery, approvalProcessing } =
+    await verificationState(db, accountId, args.conversationId)
+  return { state: state === 'pending' || state === 'verified' ? state : 'unavailable',
+    challengeId, challengeExpiresAt, linkAvailable, linkDelivery, approvalProcessing }
+}
+
+export async function activeApprovalLink(db: SupabaseClient, config: WhmcsConfig, conversationId: string, challengeId: string) {
+  const { data, error } = await db.from('whmcs_addon_challenges').select('id,external_id,encrypted_approval_url')
+    .eq('account_id', config.addon.workspace).eq('conversation_id', conversationId).eq('id', challengeId)
+    .eq('state', 'pending').eq('step', 'poll').gt('expires_at', new Date().toISOString()).maybeSingle()
+  if (error) throw error
+  return data?.encrypted_approval_url ? approvalLink(config, data) : null
 }
 
 export async function verificationState(db: SupabaseClient, accountId: string, conversationId: string): Promise<Status> {
@@ -162,14 +182,16 @@ export async function verificationState(db: SupabaseClient, accountId: string, c
       .select('id,account_id,channel_id,conversation_id,client_id,addon_user_id,scopes,verified_at,expires_at,revoked_at,encrypted_grant')
       .eq('account_id', accountId).eq('conversation_id', conversationId)
       .not('addon_user_id', 'is', null).order('verified_at', { ascending: false }).limit(1).maybeSingle<StoredGrant>(),
-    db.from('whmcs_addon_challenges').select('state,step,expires_at,link_delivery_issue')
+    db.from('whmcs_addon_challenges').select('id,state,step,expires_at,link_delivery_issue,manual_link,link_sent_at,encrypted_approval_url')
       .eq('account_id', accountId).eq('conversation_id', conversationId).order('created_at', { ascending: false }).limit(1).maybeSingle<StoredChallenge>(),
   ])
   if (sessions.error || challenges.error) throw sessions.error ?? challenges.error
   const challenge = challenges.data
   if (challenge && ['creating','pending','approved'].includes(challenge.state) && Date.parse(challenge.expires_at) > Date.now()) {
-    const linkDelivery = challenge.link_delivery_issue ?? activeLinkStages[challenge.step]
-    return { state: 'pending', grant: null, challengeExpiresAt: challenge.expires_at, linkDelivery,
+    const linkDelivery = challenge.link_delivery_issue ?? (challenge.manual_link && !challenge.link_sent_at && challenge.step === 'poll'
+      ? 'ready' : activeLinkStages[challenge.step])
+    return { state: 'pending', grant: null, challengeExpiresAt: challenge.expires_at, challengeId: challenge.id, linkDelivery,
+      linkAvailable: Boolean(challenge.encrypted_approval_url) && challenge.step === 'poll',
       approvalProcessing: challenge.step === 'exchange' }
   }
   const stored = sessions.data
@@ -246,7 +268,7 @@ export async function exchangeAddonChallenge(config: WhmcsConfig, job: Verificat
   }))
 }
 
-export function approvalLink(config: WhmcsConfig, job: VerificationJob) {
+export function approvalLink(config: WhmcsConfig, job: Pick<VerificationJob, 'id' | 'external_id' | 'encrypted_approval_url'>) {
   const payload = JSON.parse(decrypt(job.encrypted_approval_url ?? ''))
   if (payload.id !== job.id || !job.external_id || typeof payload.url !== 'string') {
     throw new Error('Invalid WHMCS approval URL binding.')

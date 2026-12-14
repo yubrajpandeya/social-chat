@@ -4,6 +4,7 @@ import { loadAiConfig } from './config'
 import { bisupChat, bisupConnection, bisupHistoryAvailable, BisupRequestError, reserveBisupRequest } from './providers/bisup-support'
 import { deliverSupportText } from './support-delivery'
 import { bisupAccountReply } from './bisup-account-reply'
+import { runHostingTool } from './hosting-tools'
 import { bisupLanguage, type BisupLanguage } from './bisup-language'
 import type { SupportChannel } from './support-profile'
 import { isSocialKind, socialReplyWindowOpen } from '@/lib/channels/meta-social'
@@ -68,7 +69,9 @@ async function runJob(db: Db, job: Job) {
   let handoff = false
   let resolved = false
   let grantId: string | undefined
-  const local = await bisupAccountReply(db, { accountId, conversationId, messageId: job.message_id, message, language, receivedAt: job.message_at })
+  const request = { accountId, conversationId, messageId: job.message_id, message, language, receivedAt: job.message_at }
+  const proposed = await runHostingTool(db, config, request)
+  const local = proposed ?? await bisupAccountReply(db, request)
   if (local) {
     reply = local.reply
     grantId = local.grantId
@@ -139,7 +142,8 @@ async function runJob(db: Db, job: Job) {
   }
   if (reply) {
     const { data: canDeliver, error } = await db.rpc('begin_bisup_delivery', {
-      p_job: job.id, p_handoff: handoff, p_max: config.autoReplyMaxPerConversation, p_account_reply: local !== null,
+      p_job: job.id, p_handoff: handoff, p_max: config.autoReplyMaxPerConversation,
+      p_account_reply: local !== null && (!proposed || !!local.grantId),
     })
     if (error) throw error
     if (canDeliver !== true) return finish(db, job, 'cancelled', 'delivery_blocked')

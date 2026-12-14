@@ -5,6 +5,9 @@ import { Server } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { WebsiteDiagnostics } from './website-diagnostics';
+import { GatewayBilling, GatewayRecord } from './whmcs-gateway-records';
 import type { WhmcsCustomer } from '@/lib/integrations/whmcs';
 
 const labels = { unverified: 'Unverified', pending: 'Awaiting customer approval', verified: 'Verified',
@@ -12,16 +15,16 @@ const labels = { unverified: 'Unverified', pending: 'Awaiting customer approval'
   unavailable: 'Temporarily unavailable' };
 type Status = {
   configured: boolean; available?: boolean; state?: keyof typeof labels; clientId?: string; customer?: WhmcsCustomer;
-  challengeExpiresAt?: string;
+  challengeExpiresAt?: string; challengeId?: string; linkAvailable?: boolean; gatewayReads?: boolean;
   linkDelivery?: keyof typeof linkLabels; approvalProcessing?: boolean;
   recordScopes?: string[];
   verifiedAt?: string; expiresAt?: string; adminUrl?: string; canCreateTicket?: boolean;
   action?: { id: string; state: string; expires_at: string };
 };
-const linkLabels = { generating: 'Generating verification link', queued: 'Verification link ready', sending: 'Sending verification link',
+const linkLabels = { generating: 'Generating verification link', queued: 'Verification link ready', ready: 'Verification link ready', sending: 'Sending verification link',
   sent: 'Awaiting customer approval', window_closed: 'Messaging window closed', review: 'Link delivery unconfirmed' };
 
-export function WhmcsCustomerPanel({ conversationId }: { conversationId: string }) {
+export function WhmcsCustomerPanel({ conversationId, onInsertDraft }: { conversationId: string; onInsertDraft?: (text: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [requestingVerification, setRequestingVerification] = useState(false);
   const [status, setStatus] = useState<Status>();
@@ -78,7 +81,7 @@ export function WhmcsCustomerPanel({ conversationId }: { conversationId: string 
 
   async function perform(body?: { action: string; [key: string]: unknown }) {
     setBusy(true);
-    setRequestingVerification(body?.action === 'verify');
+    setRequestingVerification(body?.action === 'verify' || body?.action === 'generate-link');
     setNotice('');
     try {
       if (!body) {
@@ -88,8 +91,9 @@ export function WhmcsCustomerPanel({ conversationId }: { conversationId: string 
       const res = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? 'WHMCS could not complete the request.');
-      if (body.action === 'verify') {
+      if (['verify','generate-link','send-link','cancel-link'].includes(body.action)) {
         if (data.state !== 'verified') setStatus(data);
+        if (body.action === 'cancel-link') setNotice('Verification stopped in this inbox.');
         return;
       }
       if (data.state === 'revoked') setStatus({ configured: true, state: 'revoked' });
@@ -105,7 +109,29 @@ export function WhmcsCustomerPanel({ conversationId }: { conversationId: string 
     }
   }
 
-  if (!status?.configured) return null;
+  async function copyOrInsertApprovalLink(insert: boolean) {
+    if (!status?.challengeId) return;
+    setBusy(true);
+    setNotice('');
+    try {
+      const response = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'copy-link', challengeId: status.challengeId }) });
+      const data = await response.json();
+      if (!response.ok || typeof data.link !== 'string') throw new Error(data.error ?? 'Could not load the approval link.');
+      if (insert) onInsertDraft?.(data.link);
+      else {
+        await navigator.clipboard.writeText(data.link);
+        setNotice('Approval link copied.');
+      }
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not use the approval link.');
+    } finally { setBusy(false); }
+  }
+
+  if (!status?.configured) return <section className="mt-4 space-y-2 border-t pt-3" aria-label="Diagnostics">
+    <h3 className="text-sm font-semibold">Diagnostics</h3>
+    <WebsiteDiagnostics conversationId={conversationId} onInsertDraft={onInsertDraft} />
+  </section>;
   const deadline = status.state === 'pending' ? status.challengeExpiresAt : expiresAt;
   const remaining = deadline ? Math.max(0, Math.ceil((Date.parse(deadline) - now) / 1000)) : 0;
   const duration = Math.floor(remaining / 60) + ':' + String(remaining % 60).padStart(2, '0');
@@ -117,11 +143,21 @@ export function WhmcsCustomerPanel({ conversationId }: { conversationId: string 
   const customer = verified ? status.customer : undefined;
   const serviceGroups = ['Active', 'Suspended', 'Pending'];
   return (
-    <section className="mt-4 space-y-3 rounded-md border p-3 text-xs" aria-label="WHMCS customer">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="flex items-center gap-2 font-medium"><Server className="size-3.5" aria-hidden="true" /> WHMCS</h3>
-        <span className="text-muted-foreground" role="status">{label}</span>
+    <section className="mt-5 space-y-3 border-t pt-4 text-xs" aria-label="WHMCS customer">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="flex items-center gap-2 text-sm font-semibold"><Server className="size-4 text-primary" aria-hidden="true" /> Hosting support</h3>
+        <span className={verified ? 'font-medium text-primary' : 'text-muted-foreground'} role="status">{label}</span>
       </div>
+      <Tabs defaultValue="overview">
+        <TabsList aria-label="Hosting support sections" className="grid h-auto w-full grid-cols-3 gap-1 p-1">
+          <TabsTrigger className="py-1 text-xs" value="overview">Overview</TabsTrigger>
+          <TabsTrigger className="py-1 text-xs" value="services">Services</TabsTrigger>
+          <TabsTrigger className="py-1 text-xs" value="domains">Domains</TabsTrigger>
+          <TabsTrigger className="py-1 text-xs" value="billing">Billing</TabsTrigger>
+          <TabsTrigger className="py-1 text-xs" value="tickets">Tickets</TabsTrigger>
+          <TabsTrigger className="py-1 text-xs" value="diagnostics">Diagnostics</TabsTrigger>
+        </TabsList>
+        <TabsContent value="overview" className="space-y-3 text-xs">
       {state === 'pending' && <p className="text-muted-foreground">Approval expires in {duration}.</p>}
       {state === 'pending' && status.linkDelivery === 'review' && <p className="text-muted-foreground">Check the conversation for the approval link. Verification will continue if the customer received it.</p>}
       {state === 'unavailable' && status.linkDelivery === 'window_closed' && <p className="text-muted-foreground">Request verification again after the customer sends a new message.</p>}
@@ -150,6 +186,17 @@ export function WhmcsCustomerPanel({ conversationId }: { conversationId: string 
           <Button size="sm" variant="outline" disabled={busy} onClick={() => void perform({ action: 'verify', scope })}>
             {verified ? 'Reverify' : 'Request verification'}
           </Button>
+          {!verified && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void perform({ action: 'generate-link', scope })}>Generate link</Button>}
+        </>}
+        {state === 'pending' && status.challengeId && !status.approvalProcessing && status.linkDelivery !== 'sending' && <>
+          {status.linkAvailable && <>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => void perform({ action: 'send-link', challengeId: status.challengeId, requestId: crypto.randomUUID() })}>
+              {status.linkDelivery === 'sent' || status.linkDelivery === 'review' ? 'Resend link' : 'Send link'}
+            </Button>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void copyOrInsertApprovalLink(false)}>Copy link</Button>
+            {onInsertDraft && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void copyOrInsertApprovalLink(true)}>Insert link in reply</Button>}
+          </>}
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void perform({ action: 'cancel-link', challengeId: status.challengeId })}>Stop verification</Button>
         </>}
         {verified && <>
           <Button size="sm" variant="outline" disabled={busy} onClick={() => void perform()}>{customer ? 'Refresh' : 'View records'}</Button>
@@ -158,26 +205,41 @@ export function WhmcsCustomerPanel({ conversationId }: { conversationId: string 
         </>}
       </div>
       {notice && <p className="text-muted-foreground" role="status">{notice}</p>}
-      {customer && <>
-        {status.recordScopes?.includes('services') && <details className="rounded-md border p-2">
-          <summary className="cursor-pointer font-medium">Services ({customer.services.length})</summary>
-          {serviceGroups.map(group => <Records key={group} title={group} rows={customer.services.filter(item => item.status === group)
-            .map(item => `#${item.id} · ${[item.name,item.domain,item.renewal && 'Renews ' + item.renewal].filter(Boolean).join(' · ')}`)} />)}
-          <Records title="Other" rows={customer.services.filter(item => !serviceGroups.includes(item.status)).map(item => `#${item.id} · ${item.name} · ${item.status}`)} />
-        </details>}
-        {status.recordScopes?.includes('domains') && <details className="rounded-md border p-2"><summary className="cursor-pointer font-medium">Domains ({customer.domains.length})</summary>
-          <Records rows={customer.domains.map(item => `#${item.id} · ${item.name} · ${item.status}${item.renewal ? ' · Expires ' + item.renewal : ''}`)} />
-        </details>}
-        {status.recordScopes?.includes('invoices') && <details className="rounded-md border p-2"><summary className="cursor-pointer font-medium">Unpaid invoices ({customer.invoices.length})</summary>
+        </TabsContent>
+        <TabsContent value="services" className="text-xs">
+        {customer && status.recordScopes?.includes('services') ? <>
+          {status.gatewayReads ? customer.services.map(item => <div key={item.id} className="border-b pb-2 pt-1">
+            <p>#{item.id} · {item.name} · {item.status}</p>
+            <GatewayRecord conversationId={conversationId} id={item.id} kind="service" />
+          </div>) : <>
+            {serviceGroups.map(group => <Records key={group} title={group} rows={customer.services.filter(item => item.status === group)
+              .map(item => `#${item.id} · ${[item.name,item.domain,item.renewal && 'Renews ' + item.renewal].filter(Boolean).join(' · ')}`)} />)}
+            <Records title="Other" rows={customer.services.filter(item => !serviceGroups.includes(item.status)).map(item => `#${item.id} · ${item.name} · ${item.status}`)} />
+          </>}
+          {!customer.services.length && <p className="text-muted-foreground">No services found.</p>}
+        </> : <RecordAvailability verified={verified} authorized={status.recordScopes?.includes('services')} />}
+        </TabsContent>
+        <TabsContent value="domains" className="text-xs">
+        {customer && status.recordScopes?.includes('domains') ? <>
+          {status.gatewayReads && customer.domains.length ? customer.domains.map(item => <div key={item.id} className="border-b pb-2 pt-1">
+            <p>{item.name} · {item.status}</p><GatewayRecord conversationId={conversationId} id={item.id} kind="domain" />
+          </div>) : <Records empty="No domains found." rows={customer.domains.map(item => `#${item.id} · ${item.name} · ${item.status}${item.renewal ? ' · Expires ' + item.renewal : ''}`)} />}
+          </> : <RecordAvailability verified={verified} authorized={status.recordScopes?.includes('domains')} />}
+        </TabsContent>
+        <TabsContent value="billing" className="text-xs">
+        {customer && status.recordScopes?.includes('invoices') ? <>
+          <h4 className="font-medium">Unpaid invoices</h4>
           <Records rows={customer.invoices.map(item => {
             const overdue = item.status === 'Overdue' || (item.due && item.due < new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kathmandu' }));
-            return `#${item.id} · ${item.total} ${item.currency} · ${overdue ? 'Overdue' : item.status}${item.due ? ' · Due ' + item.due : ''}`;
-          })} />
-        </details>}
-        {status.recordScopes?.includes('tickets') && <details className="rounded-md border p-2"><summary className="cursor-pointer font-medium">Support tickets ({customer.tickets.length})</summary>
-          <Records rows={customer.tickets.map(item => `#${item.number} · ${item.subject} · ${item.status}`)} />
-        </details>}
-      </>}
+            return `#${item.id} · Total ${item.total} ${item.currency} · ${overdue ? 'Overdue' : item.status}${item.due ? ' · Due ' + item.due : ''}`;
+          })} empty="No unpaid invoices found." />
+          {status.gatewayReads && <GatewayBilling conversationId={conversationId} />}
+        </> : <RecordAvailability verified={verified} authorized={status.recordScopes?.includes('invoices')} />}
+        </TabsContent>
+        <TabsContent value="tickets" className="space-y-3 text-xs">
+        {customer && status.recordScopes?.includes('tickets') ?
+          <Records rows={customer.tickets.map(item => `#${item.number} · ${item.subject} · ${item.status}`)} empty="No tickets found." />
+          : <RecordAvailability verified={verified} authorized={status.recordScopes?.includes('tickets')} />}
       {verified && status.action?.state === 'draft' && Date.parse(status.action.expires_at) > Date.now() && (
         <div className="space-y-2 rounded-md border p-2">
           <p>Waiting for the customer’s confirmation in this chat.</p>
@@ -207,12 +269,20 @@ export function WhmcsCustomerPanel({ conversationId }: { conversationId: string 
           </div>
         </form> : <Button size="sm" variant="outline" disabled={busy} onClick={() => setTicketForm(true)}>Create support ticket</Button>
       )}
+        </TabsContent>
+        <TabsContent value="diagnostics" className="text-xs"><WebsiteDiagnostics conversationId={conversationId} onInsertDraft={onInsertDraft} /></TabsContent>
+      </Tabs>
     </section>
   );
 }
 
-function Records({ title, rows }: { title?: string; rows: string[] }) {
-  if (!rows.length) return null;
+function RecordAvailability({ verified, authorized }: { verified: boolean; authorized?: boolean }) {
+  return <p className="text-muted-foreground">{!verified ? 'Verify the customer in Overview to view these records.'
+    : authorized ? 'Records are loading. Use Refresh in Overview to retry.' : 'The customer’s grant does not include these records.'}</p>;
+}
+
+function Records({ title, rows, empty }: { title?: string; rows: string[]; empty?: string }) {
+  if (!rows.length) return empty ? <p className="text-muted-foreground">{empty}</p> : null;
   return <div className="mt-2 space-y-1">
     {title && <h4 className="font-medium">{title} ({rows.length})</h4>}
     <ul className="space-y-1">{rows.map((row, index) => <li key={index} className="break-words rounded bg-muted/50 p-1.5">{row}</li>)}</ul>

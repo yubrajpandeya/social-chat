@@ -5,6 +5,7 @@ import { disconnectVerification, issueVerification, verificationState } from '@/
 import { confirmTicket, stageTicket } from '@/lib/integrations/whmcs-tickets'
 import { supportCopy, type BisupLanguage } from './bisup-language'
 import { activeWhmcsTicketIntake, advanceTicketIntake, cancelTicketDraft, startTicketIntake } from './bisup-ticket-intake'
+import { gatewayInvoice, gatewayReadsEnabled } from '@/lib/integrations/whmcs-gateway'
 
 type Intent = 'secret' | 'verify' | 'staff' | 'confirm' | 'cancel-ticket' | WhmcsScope
 export function accountIntent(text: string): { intent: Intent; id?: string } | null {
@@ -54,9 +55,11 @@ export function ticketPreview(draft: TicketDraft, requestId: string, language: B
 
 export async function bisupAccountReply(db: SupabaseClient, args: {
   accountId: string; conversationId: string; messageId: string; message: string; language: BisupLanguage; receivedAt: string
+  proposal?: { intent: AccountScope; id?: string }
 }): Promise<{ reply: string | null; grantId?: string } | null> {
   const { accountId, conversationId, messageId, message, language, receivedAt } = args
-  const target = accountIntent(message)
+  const legacy = accountIntent(message)
+  const target = legacy?.intent === 'secret' ? legacy : args.proposal ?? legacy
   const copy = supportCopy(language)
   const { intent, id } = target ?? {}
   if (intent === 'secret') return { reply: copy.secret }
@@ -110,6 +113,13 @@ export async function bisupAccountReply(db: SupabaseClient, args: {
 
 export async function answerVerifiedInquiry(config: WhmcsConfig, grant: WhmcsGrant, intent: AccountScope, id: string | undefined, language: BisupLanguage) {
   const copy = supportCopy(language)
+  if (intent === 'invoices' && id && gatewayReadsEnabled()) {
+    const invoice = await gatewayInvoice(config, grant, id)
+    if (!invoice) return copy.noRecords
+    const balance = { en: 'Outstanding balance', ne: 'तिर्न बाँकी', 'roman-ne': 'Tirna baki', mixed: 'Outstanding balance' }[language]
+    return [`${copy.invoices} #${invoice.number || invoice.id} · ${invoice.status}`, `${balance} ${invoice.balance} ${invoice.currency}`,
+      invoice.balance.replace(/[-.0]/g, '') && !invoice.balance.startsWith('-') ? invoice.url : null].filter(Boolean).join('\n')
+  }
   if (intent === 'account') {
     const account = await whmcsAccount(config, grant)
     return `${copy.summary} · ${account.status}`
@@ -122,7 +132,8 @@ export async function answerVerifiedInquiry(config: WhmcsConfig, grant: WhmcsGra
         [`#${item.id} ${item.name}`, item.status, item.renewal && `${copy.expires} ${item.renewal}`])
       case 'invoices': return (await whmcsInvoices(config, grant, id)).map(item => {
         const overdue = item.status === 'Unpaid' && item.due && item.due < new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kathmandu' })
-        return [`#${item.id}`, item.total && item.currency && `${item.total} ${item.currency}`, overdue ? copy.overdue : item.status, item.due && `${copy.due} ${item.due}`]
+        const total = { en: 'Invoice total', ne: 'बिलको कुल रकम', 'roman-ne': 'Invoice ko total', mixed: 'Invoice total' }[language]
+        return [`#${item.id}`, item.total && item.currency && `${total} ${item.total} ${item.currency}`, overdue ? copy.overdue : item.status, item.due && `${copy.due} ${item.due}`]
       })
       case 'tickets': return (await whmcsTickets(config, grant, id)).map(item => [`#${item.id}`, item.status])
     }

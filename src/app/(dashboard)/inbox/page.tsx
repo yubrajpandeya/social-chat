@@ -14,6 +14,7 @@ import { ConversationList } from "@/components/inbox/conversation-list";
 import { parseInboxFilter } from "@/lib/inbox/inbox-filters";
 import { MessageThread } from "@/components/inbox/message-thread";
 import { ContactSidebar } from "@/components/inbox/contact-sidebar";
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { NewConversationDialog } from "@/components/inbox/new-conversation-dialog";
 import { toast } from "sonner";
 import { WifiOff } from "lucide-react";
@@ -32,7 +33,7 @@ const CONTACT_PANEL_STORAGE_KEY = "wacrm:inbox:contact-panel-open";
 // The width at which the contact panel fits beside the thread, matching the
 // `lg:` prefix on its wrapper below (Tailwind's `lg` is 64rem). Kept next to
 // the wrapper's breakpoint so the two can't quietly drift apart.
-const CONTACT_PANEL_MEDIA_QUERY = "(min-width: 64rem)";
+const CONTACT_PANEL_MEDIA_QUERY = "(min-width: 80rem)";
 
 // `useSearchParams` (the `?c=<id>` deep link below) requires a Suspense
 // boundary or the production build bails to CSR and errors out. Thin
@@ -91,14 +92,11 @@ function InboxPageInner() {
     }
   }, []);
 
-  /**
-   * Whether the viewport is wide enough to show the panel at all. The
-   * wrapper's `hidden lg:block` only hides it: below `lg` the sidebar still
-   * mounted and ran its deals / notes / tags fetches on every phone, for a
-   * panel nobody can see. Starts `true` to match the server render and
-   * reconciles after mount, for the same hydration reason as the flag above.
-   */
+  // The drawer gives the thread more room when three columns do not fit.
   const [panelFits, setPanelFits] = useState(true);
+  const [mobileContactOpen, setMobileContactOpen] = useState(false);
+  const [insertedDraft, setInsertedDraft] = useState<{ conversationId: string; text: string }>();
+  const clearInsertedDraft = useCallback(() => setInsertedDraft(undefined), []);
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return;
     const mq = window.matchMedia(CONTACT_PANEL_MEDIA_QUERY);
@@ -109,6 +107,10 @@ function InboxPageInner() {
   }, []);
 
   const handleToggleContactPanel = useCallback(() => {
+    if (!panelFits) {
+      setMobileContactOpen((open) => !open);
+      return;
+    }
     setContactPanelOpen((prev) => {
       const next = !prev;
       try {
@@ -118,7 +120,7 @@ function InboxPageInner() {
       }
       return next;
     });
-  }, []);
+  }, [panelFits]);
 
   // Fire the deep-link auto-select exactly once per URL — subsequent
   // list refreshes (realtime, manual refetch) must not snap the user
@@ -294,7 +296,7 @@ function InboxPageInner() {
       if (event.eventType === "UPDATE") {
         // Update message status
         setMessages((prev) =>
-          prev.map((m) => (m.id === newMsg.id ? { ...m, ...newMsg } : m))
+          prev.map((m) => (m.id === newMsg.id ? { ...m, ...newMsg, pending_send_receipt: false } : m))
         );
       }
     },
@@ -559,6 +561,8 @@ function InboxPageInner() {
   // back. Also clears the ?c= param so a refresh lands on the list
   // instead of re-opening the thread the user just backed out of.
   const handleCloseConversation = useCallback(() => {
+    setMobileContactOpen(false);
+    setInsertedDraft(undefined);
     setActiveConversation(null);
     setActiveContact(null);
     setMessages([]);
@@ -638,9 +642,14 @@ function InboxPageInner() {
     ? { ...activeConversation, channel: activeChannel }
     : activeConversation;
   const activeContactView = activeListRow?.contact ?? activeContact;
+  const insertDraft = (text: string) => {
+    if (!activeConversation) return;
+    setInsertedDraft({ conversationId: activeConversation.id, text });
+    setMobileContactOpen(false);
+  };
 
   return (
-    <div className="-m-4 flex h-[calc(100vh-3.5rem)] flex-col overflow-hidden sm:-m-6">
+    <div className="-m-4 flex h-[calc(100dvh-3.5rem)] min-h-0 flex-col overflow-hidden sm:-m-6">
       {/* Channel connection banner — in the flex column, not absolute,
           so it pushes the panels down instead of overlapping them. */}
       {channelConnected === false && (
@@ -652,7 +661,7 @@ function InboxPageInner() {
         </div>
       )}
 
-      <div className="flex flex-1 overflow-hidden">
+      <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Left panel: Conversation list.
             Hidden on mobile when a conversation is selected so the
             thread can occupy the full width. Always visible on lg+. */}
@@ -706,21 +715,32 @@ function InboxPageInner() {
             onBack={handleCloseConversation}
             resyncToken={resyncToken}
             onRefresh={handleManualRefresh}
-            contactPanelOpen={contactPanelOpen}
+            contactPanelOpen={panelFits ? contactPanelOpen : mobileContactOpen}
             onToggleContactPanel={handleToggleContactPanel}
+            insertedDraft={insertedDraft?.conversationId === activeConversation?.id ? insertedDraft : undefined}
+            onDraftInserted={clearInsertedDraft}
           />
         </div>
 
-        {/* Right panel: Contact sidebar — desktop only, and only when the
-            agent hasn't collapsed it via the thread-header toggle (#258).
-            Below `lg` it isn't rendered at all (`panelFits`), so the
-            toggle — which is itself desktop-only — never affects it. */}
         {contactPanelOpen && panelFits && (
-          <div className="hidden lg:block">
-            <ContactSidebar key={activeContactView?.id} contact={activeContactView} conversation={activeConversationView} />
-          </div>
+          <aside aria-label={t("customerInformation")} className="hidden min-h-0 w-88 shrink-0 xl:block">
+            <ContactSidebar key={activeContactView?.id} contact={activeContactView} conversation={activeConversationView} onInsertDraft={insertDraft} />
+          </aside>
         )}
       </div>
+
+      {!panelFits && hasActiveConv && (
+        <Sheet open={mobileContactOpen} onOpenChange={setMobileContactOpen}>
+          <SheetContent side="right" className="max-h-dvh min-h-0 w-full max-w-sm gap-0 overflow-hidden" finalFocus={() => document.querySelector<HTMLButtonElement>('[data-inbox-contact-toggle]')}>
+            <SheetHeader className="shrink-0 border-b pr-14">
+              <SheetTitle>{t("customerInformation")}</SheetTitle>
+            </SheetHeader>
+            <div className="min-h-0 flex-1">
+              <ContactSidebar key={activeContactView?.id} contact={activeContactView} conversation={activeConversationView} onInsertDraft={insertDraft} />
+            </div>
+          </SheetContent>
+        </Sheet>
+      )}
 
       <NewConversationDialog
         open={newConversationOpen}

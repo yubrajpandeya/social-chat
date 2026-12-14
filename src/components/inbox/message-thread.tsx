@@ -130,6 +130,8 @@ interface MessageThreadProps {
    */
   contactPanelOpen?: boolean;
   onToggleContactPanel?: () => void;
+  insertedDraft?: { conversationId: string; text: string };
+  onDraftInserted?: () => void;
 }
 
 function formatDateSeparator(dateStr: string, t: ReturnType<typeof useTranslations>, locale: string): string {
@@ -189,6 +191,8 @@ export function MessageThread({
   onRefresh,
   contactPanelOpen,
   onToggleContactPanel,
+  insertedDraft,
+  onDraftInserted,
 }: MessageThreadProps) {
   const t = useTranslations("Inbox.messageThread");
   const locale = useLocale();
@@ -586,7 +590,7 @@ export function MessageThread({
 
       const tempId = newTempMessageId();
 
-      // Optimistic update — shows the message immediately with "sending" status
+      // Keep a local send receipt until the API identifies the canonical row.
       const optimisticMsg: Message = {
         id: tempId,
         conversation_id: conversation.id,
@@ -623,9 +627,7 @@ export function MessageThread({
           return;
         }
 
-        // Success — the realtime INSERT event will replace the temp bubble
-        // with the real DB row. If realtime hasn't arrived yet, at least
-        // flip status to 'sent' so the UI stops showing "sending".
+        // Either the response or Realtime may identify the canonical row first.
         onUpdateMessage(tempId, confirmedSendUpdate(payload));
       } catch (err) {
         console.error("Failed to send message:", err);
@@ -1018,7 +1020,8 @@ export function MessageThread({
   const displayName = contact.name || customerIdentity(contact) || t("unknown");
   const PlatformIcon = platformDetails(conversation.channel?.kind)?.Icon;
   const platformLabel = platformDetails(conversation.channel?.kind)?.label;
-  const messageGroups = groupMessagesByDate(messages);
+  const visibleMessages = messages.filter(message => !isTempMessage(message));
+  const messageGroups = groupMessagesByDate(visibleMessages);
   const currentStatus = STATUS_OPTIONS.find(
     (s) => s.value === conversation.status
   );
@@ -1086,14 +1089,10 @@ export function MessageThread({
               onImported={onRefresh}
             />
           )}
-          {/* Contact-panel toggle — desktop only. The contact sidebar
-              eats a chunk of horizontal width that crowds the thread on
-              smaller laptops; this lets agents reclaim it when they just
-              want to read and reply. Hidden on mobile, where the sidebar
-              never renders as a permanent panel anyway. Issue #258. */}
           {onToggleContactPanel && (
             <button
               type="button"
+              data-inbox-contact-toggle
               onClick={onToggleContactPanel}
               aria-label={
                 contactPanelOpen ? t("hideContactPanel") : t("showContactPanel")
@@ -1101,7 +1100,7 @@ export function MessageThread({
               title={contactPanelOpen ? t("hideContact") : t("showContact")}
               aria-pressed={contactPanelOpen}
               className={cn(
-                "hidden h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-muted hover:text-foreground lg:inline-flex",
+                "inline-flex size-9 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring lg:size-7",
                 contactPanelOpen ? "text-primary" : "text-muted-foreground",
               )}
             >
@@ -1236,12 +1235,12 @@ export function MessageThread({
       </div>
 
       {/* Messages Area */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-4">
+      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         {loading ? (
           <div className="flex items-center justify-center py-12">
             <div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
           </div>
-        ) : messages.length === 0 ? (
+        ) : visibleMessages.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-12">
             <p className="text-sm text-muted-foreground">{t("noMessagesYet")}</p>
             <p className="text-xs text-muted-foreground">
@@ -1363,6 +1362,8 @@ export function MessageThread({
         onOpenTemplates={handleOpenTemplates}
         replyTo={replyTo}
         onClearReply={() => setReplyTo(null)}
+        insertedDraft={insertedDraft}
+        onDraftInserted={onDraftInserted}
       />}
 
       <TemplatePicker

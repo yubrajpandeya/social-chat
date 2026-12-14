@@ -1,8 +1,6 @@
 import type { Message } from "@/types";
 
 export const TEMP_MESSAGE_PREFIX = "temp-";
-export const RESYNC_MATCH_WINDOW_MS = 2 * 60_000;
-
 let tempCounter = 0;
 
 export function newTempMessageId(now: number = Date.now()): string {
@@ -18,28 +16,10 @@ function createdAtMs(message: Pick<Message, "created_at">): number {
   return new Date(message.created_at).getTime();
 }
 
-function isPendingTemp(message: Message): boolean {
-  return isTempMessage(message) && message.status !== "failed";
-}
-
-function sameOutgoingContent(temp: Message, row: Message): boolean {
-  return (
-    row.sender_type === "agent" &&
-    temp.sender_type === row.sender_type &&
-    temp.conversation_id === row.conversation_id &&
-    temp.content_type === row.content_type &&
-    (temp.content_text ?? "") === (row.content_text ?? "")
-  );
-}
-
 export function applyRealtimeInsert(prev: Message[], row: Message): Message[] {
-  if (prev.some((m) => m.id === row.id)) return prev;
-  const tempIndex = prev.findIndex(
-    (m) => isPendingTemp(m) && sameOutgoingContent(m, row),
-  );
-  const withoutMatchedTemp =
-    tempIndex >= 0 ? prev.filter((_, i) => i !== tempIndex) : prev;
-  return [...withoutMatchedTemp, row];
+  const existing = prev.find((m) => m.id === row.id);
+  if (existing) return existing.pending_send_receipt ? prev.map(message => message.id === row.id ? row : message) : prev;
+  return [...prev, row];
 }
 
 export function confirmedSendUpdate(response: unknown): Partial<Message> {
@@ -58,24 +38,8 @@ export function applyMessageUpdate(
   if (nextId && nextId !== id && prev.some((m) => m.id === nextId)) {
     return prev.filter((m) => m.id !== id);
   }
-  return prev.map((m) => (m.id === id ? { ...m, ...updates } : m));
-}
-
-function unmatchedTemps(temps: Message[], fetched: Message[]): Message[] {
-  const consumed = new Set<string>();
-  return temps.filter((temp) => {
-    if (temp.status === "failed") return true;
-    const tempAt = createdAtMs(temp);
-    const match = fetched.find(
-      (row) =>
-        !consumed.has(row.id) &&
-        sameOutgoingContent(temp, row) &&
-        createdAtMs(row) >= tempAt - RESYNC_MATCH_WINDOW_MS,
-    );
-    if (!match) return true;
-    consumed.add(match.id);
-    return false;
-  });
+  return prev.map((m) => m.id === id ? { ...m, ...updates,
+    ...(nextId && nextId !== id && isTempMessage(m) ? { pending_send_receipt: true } : {}) } : m);
 }
 
 export function mergeFetchedPage(
@@ -87,7 +51,7 @@ export function mergeFetchedPage(
   const temps = local.filter(isTempMessage);
   const localReal = local.filter((m) => !isTempMessage(m));
   if (fetched.length === 0) {
-    return [...localReal, ...unmatchedTemps(temps, fetched)];
+    return [...localReal, ...temps];
   }
 
   const fetchedIds = new Set(fetched.map((m) => m.id));
@@ -102,7 +66,7 @@ export function mergeFetchedPage(
     (m) => !fetchedIds.has(m.id) && createdAtMs(m) > newestFetched,
   );
 
-  return [...olderKept, ...fetched, ...newerKept, ...unmatchedTemps(temps, fetched)];
+  return [...olderKept, ...fetched, ...newerKept, ...temps];
 }
 
 export function prependOlderMessages(prev: Message[], older: Message[]): Message[] {

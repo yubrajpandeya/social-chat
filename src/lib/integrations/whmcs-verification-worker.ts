@@ -48,7 +48,7 @@ async function poll(db: SupabaseClient, config: WhmcsConfig, job: VerificationJo
   if (state !== 'approved') return settle(db, job, state, 'verification_' + state)
   // Once exchange is reserved the POST is attempted once. A lost response
   // or an interrupted worker requires the customer to start a fresh link.
-  if (!await update(db, job, { state: 'approved', step: 'exchange' })) return
+  if (!await update(db, job, { state: 'approved', step: 'exchange', encrypted_approval_url: null })) return
   try {
     const grant = await exchangeAddonChallenge(config, job)
     if (!await saveExchange(db, config, job, grant)) throw new Error('WHMCS exchange rejected.')

@@ -15,6 +15,14 @@ export interface ProviderArgs {
   timeoutMs: number
   /** Custom OpenAI-compatible base URL; omitted for native providers. */
   baseUrl?: string | null
+  proposalTool?: { name: string; description: string; parameters: Record<string, unknown> }
+}
+
+export function openAiToolArguments(calls: unknown, toolName?: string): string | undefined {
+  if (!toolName || !Array.isArray(calls) || calls.length !== 1) return undefined
+  const call = calls[0]?.function
+  return call?.name === toolName && typeof call.arguments === 'string' && call.arguments.length <= 1000
+    ? call.arguments : undefined
 }
 
 /**

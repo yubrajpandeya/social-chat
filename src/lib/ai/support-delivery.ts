@@ -6,6 +6,7 @@ import { decrypt } from '@/lib/whatsapp/encryption'
 import { engineSendText } from '@/lib/flows/meta-send'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { SupportChannel } from './support-profile'
+import { supportPlainText } from './support-plain-text'
 
 export class SupportMessagingWindowClosed extends Error {}
 
@@ -32,14 +33,11 @@ export async function sendChannelReply(db: SupabaseClient, args: {
     if (!socialReplyWindowOpen(receivedAt)) throw new SupportMessagingWindowClosed('Social messaging window is closed')
     const externalId = providerKey(kind, await sendSocialMessage({ pageId: current.meta_page_id, token, recipient, text }))
     if (!externalId) throw new Error('Missing social message ID')
-    const { data, error } = await db.rpc('ingest_meta_messages', {
-      p_channel_id: channelId, p_recipient: recipient, p_historical: false,
-      p_messages: [{ id: externalId, direction: 'agent', sent_at: new Date().toISOString(), content: text, kind: 'text' }],
+    const { data, error } = await db.rpc('ingest_meta_support_reply', {
+      p_account_id: accountId, p_channel_id: channelId, p_conversation_id: conversationId, p_recipient: recipient,
+      p_message_id: externalId, p_content: text, p_sent_at: new Date().toISOString(), p_ai_generated: aiGenerated,
     })
-    if (error || !data?.messageId) throw new Error('AI social reply could not be saved')
-    const { error: markError } = await db.from('messages').update({ sender_type: 'bot', ai_generated: aiGenerated })
-      .eq('id', data.messageId).eq('conversation_id', conversationId)
-    if (markError) throw new Error('AI social reply could not be marked')
+    if (error || !data) throw new Error('AI social reply could not be saved')
     return
   }
   const sent = await telegramRequest<{ message_id: number }>(token, 'sendMessage', { chat_id: recipient, text })
@@ -52,7 +50,9 @@ export async function deliverSupportText(db: SupabaseClient, args: {
   accountId: string; channelId: string; conversationId: string; receivedAt: string; reply: string; aiGenerated?: boolean
   requireWholeText?: boolean
 }) {
-  const { accountId, channelId, conversationId, receivedAt, reply, aiGenerated = true } = args
+  const { accountId, channelId, conversationId, receivedAt, aiGenerated = true } = args
+  const reply = aiGenerated ? supportPlainText(args.reply) : args.reply
+  if (!reply.trim()) throw new Error('Support message is empty')
   const { data: channel, error } = await db.from('channels').select('kind, meta_paused_at, meta_disconnected_at')
     .eq('account_id', accountId).eq('id', channelId).eq('connected', true).maybeSingle()
   if (error || !channel || channel.meta_paused_at || channel.meta_disconnected_at) throw new Error('Channel is unavailable')
